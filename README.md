@@ -46,7 +46,7 @@ paseo plugin reload mission-control  # after each change
 paseo plugin logs mission-control
 ```
 
-Built against Paseo 0.17.4 (`requirements.paseo` is `>=0.17.4 <0.18.0`). Check each new Paseo release before widening the range.
+Built against Paseo 0.18.2 and still runs on 0.17.4 (`requirements.paseo` is `>=0.17.4 <0.19.0`). It uses no API that is new in 0.18, so 0.17 hosts keep working. Check each new Paseo minor release before widening the range.
 
 ## Chat features
 

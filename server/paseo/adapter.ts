@@ -3,7 +3,8 @@
  * settings, RPC handlers and SDK calls. When Paseo's experimental plugin API changes, this is the
  * file that changes.
  *
- * Built and checked against @getpaseo/plugin 0.17.4. See paseo-plugin.json for the supported range.
+ * Built and checked against @getpaseo/plugin 0.18.2, and still runs on 0.17.4. See paseo-plugin.json
+ * for the supported range.
  *
  * Rules enforced here, so features don't have to remember them:
  * - Hook handlers must return in under 50 ms. Slow work goes through `defer`, which runs it after
@@ -36,7 +37,10 @@ export type {
 } from "@getpaseo/plugin/server";
 export type { PaseoApi };
 
-/** Every hook Paseo 0.17.4 offers, in lifecycle order. */
+/**
+ * Every hook Paseo 0.18 offers, in lifecycle order. `terminal.create.before` and
+ * `command.run.before` are new in 0.18 (0.17.5 in the source); Mission Control registers neither.
+ */
 export const HOOK_NAMES = [
   "workspace.create.before",
   "worktree.create.before",
@@ -52,6 +56,8 @@ export const HOOK_NAMES = [
   "agent.close.after",
   "agent.archive.after",
   "workspace.archive.after",
+  "terminal.create.before",
+  "command.run.before",
 ] as const satisfies readonly HookName[];
 
 // Fails to compile if Paseo adds a hook that HOOK_NAMES does not list.
@@ -66,6 +72,8 @@ export const WAITING_HOOKS: ReadonlySet<HookName> = new Set<HookName>([
   "worktree.create.after",
   "agent.create.before",
   "agent.open.before",
+  "terminal.create.before",
+  "command.run.before",
 ]);
 
 const HANDLER_BUDGET_MS = 50;
