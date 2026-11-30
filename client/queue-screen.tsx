@@ -1,6 +1,6 @@
 /**
- * Mission Control, Queue tab: the overnight report, slot capacity on this host, the Add task form
- * and the task list.
+ * Mission Control, Queue tab: the overnight report, slot capacity on this host, the Add task and
+ * Queue a plan forms, plans (./plan-view.tsx) and the task list.
  * Renders what the server pushes on `queue.watch`; every action is one RPC from a click.
  * The queue is per host: it shows and starts tasks on the host this screen is open on.
  */
@@ -24,6 +24,7 @@ import {
   type TaskState,
 } from "../shared/queue";
 import { OvernightReportCard } from "./overnight-report";
+import { PlanCard, PlanForm } from "./plan-view";
 import { Button, EmptyNote, FONT, Pill, ScreenState, SectionHeader, cardStyle, formatElapsed, pagePadding, statusColor } from "./parts";
 
 function stateColor(theme: PluginTheme, state: TaskState): string {
@@ -289,7 +290,7 @@ function TaskRow({
 
 export function QueueScreen({ theme, layout, navigation, host, onOpenInbox }: PluginScreenProps & { onOpenInbox?: () => void }) {
   const [snapshot, setSnapshot] = useState<QueueSnapshot | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<"task" | "plan" | null>(null);
   const [clearing, setClearing] = useState(false);
   const subscription = useSubscription(queueWatch, {}, setSnapshot);
   const remove = useRpc(removeTask);
@@ -344,11 +345,14 @@ export function QueueScreen({ theme, layout, navigation, host, onOpenInbox }: Pl
 
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: pad, gap: 16 }}>
-      {adding ? (
-        <AddTaskForm theme={theme} snapshot={snapshot} onDone={() => setAdding(false)} />
+      {adding === "task" ? (
+        <AddTaskForm theme={theme} snapshot={snapshot} onDone={() => setAdding(null)} />
+      ) : adding === "plan" ? (
+        <PlanForm theme={theme} snapshot={snapshot} onDone={() => setAdding(null)} />
       ) : (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <Button theme={theme} primary label="Add task" onPress={() => setAdding(true)} />
+          <Button theme={theme} primary label="Add task" onPress={() => setAdding("task")} />
+          <Button theme={theme} label="Queue a plan" onPress={() => setAdding("plan")} accessibilityLabel="Queue a plan from a folder of spec files" />
           <Text style={styles.note}>
             {free > 0
               ? `${free} of ${snapshot.slotLimit} slots free: a new task starts now.`
@@ -363,7 +367,11 @@ export function QueueScreen({ theme, layout, navigation, host, onOpenInbox }: Pl
         </Text>
       ) : null}
 
-      {queued.length === 0 && live.length === 0 ? (
+      {snapshot.plans.map((view) => (
+        <PlanCard key={view.plan.id} theme={theme} view={view} now={now} onOpenChat={openChat} />
+      ))}
+
+      {queued.length === 0 && live.length === 0 && snapshot.plans.length > 0 ? null : queued.length === 0 && live.length === 0 ? (
         <View style={{ gap: 4 }}>
           <SectionHeader theme={theme} title="Queued and running" count={0} />
           <EmptyNote theme={theme}>Nothing queued or running. Added tasks start in order as slots free up.</EmptyNote>

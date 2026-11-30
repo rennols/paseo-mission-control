@@ -4,7 +4,8 @@ A Paseo plugin for supervising many coding agents in parallel across hosts. Plug
 
 Status: P0 in progress. Built: Live tab, Needs you, watchdog, sidebar footer entry, settings screen,
 turn summary card and quick reply pills. P1: task queue, review inbox, saved prompts (`/p`),
-branch row badges, and test and edit cards. Added outside the PRD's first list: collision radar and
+branch row badges, and test and edit cards. P2: overnight report and queue plans (spec folders with
+dependencies). Added outside the PRD's first list: collision radar and
 the Office tab.
 
 Compact explore rows are not built as a plugin feature: Paseo 0.17.4 already folds runs of tool calls
@@ -23,7 +24,7 @@ with plugin rows would break Paseo's own folding.
 | `server/watchdog/` | Daemon subprocess | Turn analysis, counting rules, read-only git check, hook wiring. |
 | `server/needs/` | Daemon subprocess | Needs you items and the card actions (RPC handlers). |
 | `server/live/` | Daemon subprocess | Agent registry, lanes, host directories, the snapshot feed. |
-| `server/queue/` | Daemon subprocess | Task queue, slot rules, dispatcher, unattended stop, Add task catalog. |
+| `server/queue/` | Daemon subprocess | Task queue, slot rules, dispatcher, unattended stop, Add task catalog, plans (spec folders with dependencies). |
 | `server/report/` | Daemon subprocess | Overnight report: window and per-run rules, built from stored state only. |
 | `server/inbox/` | Daemon subprocess | Review inbox: read-only git review, commit/push/`gh pr create` on click. |
 | `server/office/` | Daemon subprocess | Office tab: follows working agents' live timelines for the now line and in-agent subagents. |
@@ -142,6 +143,38 @@ Edits made before Mission Control saw an agent's first turn are not counted. Whe
 from different versions of a file, ranges are measured from the first agent's version, so the radar
 can over-report. If one agent merges the other's branch into its own and keeps editing, the merged
 lines can show as an overlap until the other agent is archived.
+
+## Queue plans
+
+Queue a plan (Queue tab) queues a folder of spec files as tasks with dependencies, for example
+`specs/01-*.md` to `specs/10-*.md`.
+
+- **Import.** Each `.md` file in the folder is one step, in natural file name order (`README.md` is
+  skipped, at most 50). The step label is the leading number (`03`), else the file name. The title
+  comes from front matter `title:`, else the first heading. The preview reads the folder and queues
+  nothing.
+- **Dependencies.** Without front matter a spec waits for the one before it. `after: 01, 02` (labels,
+  numbers, file names or stems) or `after: none` overrides that. Unknown references, duplicate labels
+  and cycles block the plan with a message.
+- **Prompt.** "Implement the spec in `specs/03-x.md`…", plus "commit your work on this branch, do not
+  push or open a PR". When the file isn't committed as it is on disk at the base branch (checked with
+  `git rev-parse` and `git hash-object`), its text, up to 15 000 characters, goes into the prompt.
+- **Start rule.** A step is Ready when every step it waits for finished cleanly. Cleanly means the
+  step's agent is idle, its last turn summary has no failed checks and no question, and its worktree
+  has no uncommitted changes. Mark done overrides all of that. Without a summary (card and radar both
+  off) it goes ahead 2 minutes after the step finished. Ready steps still wait for a free slot.
+- **Stacking.** A step branches off the branch of the last step it lists, so its Review inbox diff
+  and PR are against that branch. With several parents the preview warns that only the last one's
+  code is on the branch.
+- **Failure.** A failed, stopped or unclean step is Held, and so is every step that waits on it.
+  Others keep running. A Held card in Needs you (row badge "held") says how many steps it holds, with
+  Retry (a new worktree), Mark done (go ahead from its branch as it is) and Open chat. Fixing it in the
+  chat also works: when its next turn ends clean and committed, the card closes and the next step starts.
+- **History.** Finished steps that a queued step still waits on are kept past 24 hours.
+
+Touches files and processes, read only: lists and reads `.md` files in the folder you give, which must
+resolve inside the project (symlinks included), and runs `git rev-parse`, `git hash-object` and
+`git status` in the project and in finished steps' worktrees.
 
 ## Overnight report
 

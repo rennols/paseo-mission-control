@@ -12,7 +12,7 @@ import type { StateStore } from "../state/store";
 
 const KEEP_RESOLVED_MS = 10 * 60_000;
 const FORGET_RESOLVED_MS = 24 * 60 * 60_000;
-const URGENCY: Record<NeedsKind, number> = { permission: 0, question: 1, stuck: 2, overtime: 3, collision: 4 };
+const URGENCY: Record<NeedsKind, number> = { permission: 0, question: 1, stuck: 2, overtime: 3, collision: 4, held: 5 };
 
 export interface PendingRequest {
   requestId: string;
@@ -48,6 +48,7 @@ export interface NeedsStore {
     relatedAgentIds: string[],
     title: string,
     detail: string | null,
+    kind?: "collision" | "held",
   ): NeedsItem;
   /** The open card for a key, if any. */
   openKeyed(key: string): NeedsItem | undefined;
@@ -195,7 +196,7 @@ export function createNeedsStore(store: StateStore, now: () => number = Date.now
       return item;
     },
 
-    raiseKeyed(key, agentId, agentTitle, relatedAgentIds, title, detail) {
+    raiseKeyed(key, agentId, agentTitle, relatedAgentIds, title, detail, kind = "collision") {
       const existing = items().find((item) => item.key === key && item.resolvedAt === null);
       if (existing) {
         const same =
@@ -213,7 +214,7 @@ export function createNeedsStore(store: StateStore, now: () => number = Date.now
         }
         return existing;
       }
-      const item = create({ agentId, agentTitle, kind: "collision", title, detail, requests: [], options: [], questionSource: null, relatedAgentIds, key });
+      const item = create({ agentId, agentTitle, kind, title, detail, requests: [], options: [], questionSource: null, relatedAgentIds, key });
       changed();
       return item;
     },

@@ -17,6 +17,7 @@ const TONE: Record<NeedsKind, NonNullable<WorkspaceRowBadgeProps["tone"]>> = {
   stuck: "danger",
   overtime: "info",
   collision: "warning",
+  held: "danger",
 };
 
 const ICON: Record<NeedsKind, string> = {
@@ -25,6 +26,7 @@ const ICON: Record<NeedsKind, string> = {
   stuck: "CircleAlert",
   overtime: "Timer",
   collision: "GitMerge",
+  held: "CirclePause",
 };
 
 type Badges = Record<string, RowBadge[]>;

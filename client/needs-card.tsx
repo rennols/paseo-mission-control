@@ -8,6 +8,7 @@ import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { dismissNeed, extendTime, respondPermission, sendHint, type ActionResult, type NeedsItem } from "../shared/live";
+import { retryTask, skipTask } from "../shared/queue";
 import { EXTEND_MINUTES } from "../shared/settings";
 import { Button, FONT, MONO, Pill, cardStyle, formatElapsed } from "./parts";
 import { optionLabel, presentRequest, relativeToCwd } from "./ui-format";
@@ -18,10 +19,11 @@ const KIND_LABEL: Record<NeedsItem["kind"], string> = {
   question: "Question",
   overtime: "Over time",
   collision: "Collision",
+  held: "Held",
 };
 
 function kindColor(theme: PluginTheme, kind: NeedsItem["kind"]): string {
-  if (kind === "stuck") return theme.colors.statusDanger;
+  if (kind === "stuck" || kind === "held") return theme.colors.statusDanger;
   if (kind === "overtime") return theme.colors.accent;
   return theme.colors.statusWarning;
 }
@@ -47,6 +49,11 @@ export function NeedsCard({
   const hint = useRpc(sendHint);
   const dismiss = useRpc(dismissNeed);
   const extend = useRpc(extendTime);
+  const retry = useRpc(retryTask);
+  const skip = useRpc(skipTask);
+  // Held plan step: the card is keyed by its task; a step that never started has no agent.
+  const heldTaskId = item.kind === "held" && item.key?.startsWith("held:") ? item.key.slice("held:".length) : null;
+  const hasAgent = !item.agentId.startsWith("task:");
   const [busy, setBusy] = useState<string | null>(null);
   const [hintOpen, setHintOpen] = useState(false);
   const [hintText, setHintText] = useState("");
@@ -112,7 +119,7 @@ export function NeedsCard({
 
   // A question is answered in the chat, so there it is the main button. Elsewhere it is for context.
   const answerInChat = item.kind === "question";
-  const openChat = onOpenChat ? (
+  const openChat = onOpenChat && hasAgent ? (
     <Button
       theme={theme}
       primary={answerInChat}
@@ -225,6 +232,25 @@ export function NeedsCard({
       {item.kind !== "permission" && !(hintable(item) && hintOpen) ? (
         <View style={styles.actions}>
           {hintable(item) ? <Button theme={theme} primary label="Send a hint" onPress={() => setHintOpen(true)} /> : null}
+          {heldTaskId ? (
+            <>
+              <Button
+                theme={theme}
+                primary
+                label="Retry"
+                busy={busy === "retry"}
+                accessibilityLabel={`Retry ${item.agentTitle} in a new worktree`}
+                onPress={() => void run("retry", () => retry({ taskId: heldTaskId }))}
+              />
+              <Button
+                theme={theme}
+                label="Mark done"
+                busy={busy === "skip"}
+                accessibilityLabel={`Mark ${item.agentTitle} done so the steps after it can start`}
+                onPress={() => void run("skip", () => skip({ taskId: heldTaskId }))}
+              />
+            </>
+          ) : null}
           {item.kind === "overtime" ? (
             <Button
               theme={theme}

@@ -46,9 +46,12 @@ export function freeSlots(limit: number, holders: readonly SlotHolder[]): number
   return Math.max(0, limit - holders.length);
 }
 
-/** The first queued task, in queue order. Start conditions other than "next free slot" are P2. */
-export function nextTask(tasks: readonly QueueTask[]): QueueTask | undefined {
-  return tasks.find((task) => task.state === "queued");
+/**
+ * The first queued task, in queue order, that may start. `ready` says whether a task's
+ * dependencies (plan steps, ./plan.ts) are met; a task without any always may.
+ */
+export function nextTask(tasks: readonly QueueTask[], ready: (task: QueueTask) => boolean = () => true): QueueTask | undefined {
+  return tasks.find((task) => task.state === "queued" && ready(task));
 }
 
 /** Swaps a queued task with the queued task before it. Returns false when it is already first. */
@@ -76,13 +79,17 @@ export function orderForDisplay(tasks: readonly QueueTask[], now: number): Queue
   return [...queued, ...live, ...done];
 }
 
-/** Drops history older than KEEP_HISTORY_MS. Returns true when anything was dropped. */
+/**
+ * Drops history older than KEEP_HISTORY_MS. A finished step that a queued step still waits on is
+ * kept, so a plan longer than a day keeps its order. Returns true when anything was dropped.
+ */
 export function pruneHistory(tasks: QueueTask[], now: number): boolean {
   const before = tasks.length;
   const kept = tasks.filter(
     (task) =>
       !(task.state === "finished" || task.state === "failed" || task.state === "stopped") ||
-      now - (task.finishedAt ?? task.createdAt) < KEEP_HISTORY_MS,
+      now - (task.finishedAt ?? task.createdAt) < KEEP_HISTORY_MS ||
+      tasks.some((other) => other.state === "queued" && other.dependsOn.includes(task.id)),
   );
   if (kept.length === before) return false;
   tasks.splice(0, tasks.length, ...kept);
