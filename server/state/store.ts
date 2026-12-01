@@ -12,7 +12,7 @@ import path from "node:path";
 import { z } from "zod";
 import { TurnSummarySchema } from "../../shared/chat";
 import { NeedsItemSchema } from "../../shared/live";
-import { InboxItemSchema, PlanSchema, QueueTaskSchema } from "../../shared/queue";
+import { InboxItemSchema, PlanSchema, QueueTaskSchema, TrackedPrSchema } from "../../shared/queue";
 import type { PluginLogger } from "../log";
 
 const FEATURE = "state";
@@ -42,6 +42,8 @@ export const StateSchema = z.object({
   plans: z.array(PlanSchema).default([]),
   /** Review inbox items (P1). */
   inbox: z.array(InboxItemSchema).default([]),
+  /** PRs opened from the Review inbox, followed until merged or closed. */
+  trackedPrs: z.array(TrackedPrSchema).default([]),
   /** Recent turn summaries, newest last (PRD data model: copy in state file). Feeds the review inbox later. */
   summaries: z.array(TurnSummarySchema).default([]),
   /** Collision radar (./radar): each agent's starting and latest worktree tree, and card memory. */

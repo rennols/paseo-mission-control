@@ -297,6 +297,10 @@ export const ReviewCommentSchema = z.object({
   quote: z.string().default(""),
   text: z.string(),
   at: z.number(),
+  /** The review round it was written in. Earlier rounds' comments show as "from your last review". */
+  round: z.number().int().default(1),
+  /** You marked it addressed. Unresolved comments from earlier rounds go back with Request changes. */
+  resolved: z.boolean().default(false),
 });
 export type ReviewComment = z.output<typeof ReviewCommentSchema>;
 
@@ -338,6 +342,12 @@ export const InboxItemSchema = z.object({
   /** Files you marked viewed, with the file's size when you did: a file that changed since shows unviewed again. */
   viewed: z.array(z.object({ path: z.string(), sig: z.string() })).default([]),
   comments: z.array(ReviewCommentSchema).default([]),
+  /** 1 for a first review; 2 and up after Request changes sent it back and it finished again. */
+  round: z.number().int().default(1),
+  /** Snapshot tree of the worktree when you last sent it back, for "since your review". */
+  reviewedTree: z.string().nullable().default(null),
+  /** Files that changed since your last review (round 2 and up). */
+  sinceReview: z.array(z.string()).default([]),
   /** Ready to open a PR: every check the agent ran passed. Computed on each snapshot. */
   ready: z.boolean().default(true),
   blockers: z.array(BlockerSchema).default([]),
@@ -348,11 +358,37 @@ export const InboxItemSchema = z.object({
 });
 export type InboxItem = z.output<typeof InboxItemSchema>;
 
+/**
+ * A PR opened from the Review inbox, followed through `gh pr view` until it is merged or closed,
+ * then kept for a day.
+ */
+export const TrackedPrSchema = z.object({
+  url: z.string(),
+  number: z.number().int().nullable(),
+  agentId: z.string(),
+  title: z.string(),
+  projectName: z.string().nullable().default(null),
+  cwd: z.string(),
+  openedAt: z.number(),
+  state: z.enum(["open", "merged", "closed", "unknown"]).default("unknown"),
+  /** Combined CI: running, passed, failed, or none reported. */
+  checks: z.enum(["pending", "passing", "failing", "none"]).default("none"),
+  failedChecks: z.array(z.string()).default([]),
+  review: z.enum(["approved", "changes_requested", "review_required", "none"]).default("none"),
+  checkedAt: z.number().nullable().default(null),
+  /** Why the last read failed (gh missing, not signed in), else null. */
+  error: z.string().nullable().default(null),
+  endedAt: z.number().nullable().default(null),
+});
+export type TrackedPr = z.output<typeof TrackedPrSchema>;
+
 export const InboxSnapshotSchema = z.object({
   generatedAt: z.number(),
   hostLabel: z.string(),
   /** Open items oldest first, then items resolved in the last 24 h. */
   items: z.array(InboxItemSchema),
+  /** PRs opened from here, newest first. */
+  prs: z.array(TrackedPrSchema).default([]),
 });
 export type InboxSnapshot = z.output<typeof InboxSnapshotSchema>;
 
@@ -385,7 +421,8 @@ export const sendBack = defineRpc({
  */
 export const inboxFileDiff = defineRpc({
   name: "inbox.file.diff",
-  input: z.object({ itemId: z.string(), path: z.string().min(1).max(1000) }),
+  /** since: compare with the worktree as it was at your last review instead of the base. */
+  input: z.object({ itemId: z.string(), path: z.string().min(1).max(1000), since: z.boolean().default(false) }),
   output: z.object({ ok: z.boolean(), message: z.string(), diff: z.string(), truncated: z.boolean() }),
 });
 
@@ -408,6 +445,27 @@ export const inboxComment = defineRpc({
     quote: z.string().max(500).default(""),
     text: z.string().trim().max(4000),
   }),
+  output: ActionResult,
+});
+
+/** Marks a comment from an earlier round addressed (or open again). */
+export const inboxResolveComment = defineRpc({
+  name: "inbox.review.resolve",
+  input: z.object({ itemId: z.string(), commentId: z.string(), resolved: z.boolean() }),
+  output: ActionResult,
+});
+
+/** Sends a note to the agent behind a tracked PR (for a CI failure). Its text is yours; nothing is sent on its own. */
+export const prSendToAgent = defineRpc({
+  name: "inbox.pr.send",
+  input: z.object({ url: z.string(), note: z.string().trim().min(1).max(4000) }),
+  output: ActionResult,
+});
+
+/** Stops following a PR (it leaves the list). */
+export const prForget = defineRpc({
+  name: "inbox.pr.forget",
+  input: z.object({ url: z.string() }),
   output: ActionResult,
 });
 
