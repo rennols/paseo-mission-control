@@ -102,6 +102,8 @@ describe("reading a spec folder", () => {
   it("finds titles and labels", () => {
     expect(stepLabel("03-billing.md")).toBe("03");
     expect(stepLabel("billing.md")).toBe("billing");
+    expect(stepLabel("SPEC-1102-feature-flags.md")).toBe("1102");
+    expect(specTitle("SPEC-1102-feature-flags.md", "")).toBe("feature flags");
     expect(specTitle("03-add-billing.md", "")).toBe("add billing");
     expect(specTitle("03.md", "Intro\n## Billing page\n")).toBe("Billing page");
     expect(readFrontMatter("no front matter").after).toBeNull();

@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { MAP_NODE, layoutMap, mapEdgesSvg, specGlyphSvg, storyDotsSvg, warnSvg, type SpecPalette } from "../client/specs-art";
 
-const P: SpecPalette = { draft: "#999", ready: "#111", active: "#0a0", done: "#0b0", warn: "#c80", line: "#ddd", doneLine: "#8c8", bg: "#fff", onFill: "#fff" };
+const P: SpecPalette = { draft: "#999", ready: "#111", implementing: "#0a0", review: "#a80", done: "#0b0", superseded: "#777", warn: "#c80", line: "#ddd", doneLine: "#8c8", bg: "#fff", onFill: "#fff" };
 
 describe("specs art", () => {
   it("draws a distinct shape per status", () => {
-    const shapes = (["draft", "ready", "active", "done"] as const).map((status) => specGlyphSvg(P, status, 16));
-    expect(new Set(shapes).size).toBe(4);
+    const shapes = (["draft", "ready", "implementing", "review", "done", "superseded"] as const).map((status) => specGlyphSvg(P, status, 16));
+    expect(new Set(shapes).size).toBe(6);
     expect(shapes[0]).toContain("stroke-dasharray");
-    expect(shapes[3]).toContain("<path");
+    expect(shapes[4]).toContain("<path");
     expect(warnSvg(P, 14)).toContain(P.warn);
   });
 

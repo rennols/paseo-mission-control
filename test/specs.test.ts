@@ -2,7 +2,7 @@ import { mkdtemp, readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildProjectSpecs, nextNumber, parseSpec, slugify, storyTitle, withStatus, type SpecInput } from "../server/specs/model";
+import { buildProjectSpecs, folderScopes, newSpecFile, nextNumber, parseSpec, scopedPrefix, slugify, storyTitle, withStatus, type SpecInput } from "../server/specs/model";
 import { createSpecs } from "../server/specs/specs";
 import type { QueueSnapshot } from "../shared/queue";
 
@@ -101,7 +101,7 @@ describe("buildProjectSpecs", () => {
     expect(by("06").problems.join(" ")).toContain("Waits for itself");
   });
 
-  it("shows a spec with a task as in progress until it merges, and keeps done", () => {
+  it("moves a draft or ready spec on with its task, and keeps what the file says otherwise", () => {
     const specs = buildProjectSpecs("p", [input("01-a.md", "---\nstatus: draft\n---\n"), input("02-b.md", "---\nstatus: done\n---\n"), input("03-c.md", "# C")], (relative) =>
       relative.endsWith("01-a.md")
         ? { stage: "pr", since: 5, agentId: "ag", prUrl: "https://github.com/o/r/pull/9" }
@@ -109,11 +109,56 @@ describe("buildProjectSpecs", () => {
           ? { stage: "merged", since: 5, agentId: "ag2", prUrl: null }
           : { stage: "running", since: 1, agentId: "x", prUrl: null },
     );
-    expect(specs[0]?.status).toBe("active");
+    expect(specs[0]?.status).toBe("review");
     expect(specs[0]?.stage).toBe("pr");
     expect(specs[0]?.prs).toEqual([{ label: "#9", url: "https://github.com/o/r/pull/9", merged: false }]);
     expect(specs[1]?.status).toBe("done");
-    expect(specs[2]?.status).toBe("ready");
+    expect(specs[2]?.status).toBe("done");
+  });
+});
+
+describe("SPEC-AANN names and lifecycle statuses", () => {
+  it("reads all six statuses and their common spellings", () => {
+    const status = (word: string) => parseSpec("a.md", `---\nstatus: ${word}\n---\n`).fileStatus;
+    expect(["draft", "ready", "implementing", "review", "done", "superseded"].map(status)).toEqual(["draft", "ready", "implementing", "review", "done", "superseded"]);
+    expect([status("in-progress"), status("in review"), status("superseeded"), status("Implemented")]).toEqual(["implementing", "review", "superseded", "done"]);
+    expect(parseSpec("a.md", "---\nstatus: implementing\n---\n").problems).toEqual([]);
+  });
+
+  it("numbers, names and scopes SPEC-AANN files, and links them by any form of reference", () => {
+    const specs = buildProjectSpecs(
+      "p",
+      [
+        input("SPEC-1101-tenancy.md", "# Tenancy\n"),
+        input("SPEC-1102-feature-flags.md", "---\nstatus: implementing\n---\n# Feature Flags\n"),
+        input("SPEC-1201-project-management.md", "---\nafter: SPEC-1102-feature-flags\n---\n"),
+        input("SPEC-1202-boards.md", "---\nafter: SPEC-1101, 1102\nstatus: superseded\nsuperseded_by: SPEC-1203\n---\n"),
+        input("SPEC-1203-boards-v2.md", ""),
+      ],
+      () => null,
+    );
+    const by = (num: string) => specs.find((spec) => spec.num === num) as (typeof specs)[number];
+    expect(by("1102").id).toBe("SPEC-1102");
+    expect(by("1102").scope).toBe("11");
+    expect(by("1102").title).toBe("Feature Flags");
+    expect(by("1201").title).toBe("project management");
+    // Without after: a spec waits for the one before it in the same module only.
+    expect(by("1102").waitsFor).toEqual(["p:docs/specs/SPEC-1101-tenancy.md"]);
+    expect(by("1201").waitsFor).toEqual(["p:docs/specs/SPEC-1102-feature-flags.md"]);
+    expect(by("1202").waitsFor).toEqual(["p:docs/specs/SPEC-1101-tenancy.md", "p:docs/specs/SPEC-1102-feature-flags.md"]);
+    expect(by("1203").waitsFor).toEqual(["p:docs/specs/SPEC-1202-boards.md"]);
+    expect(by("1202").supersededBy).toBe("p:docs/specs/SPEC-1203-boards-v2.md");
+    expect(specs.flatMap((spec) => spec.problems)).toEqual([]);
+  });
+
+  it("names new specs after the folder's pattern", () => {
+    const files = ["SPEC-1101-a.md", "SPEC-1102-b.md", "SPEC-1201-c.md", "README.md"];
+    expect(scopedPrefix(files)).toBe("SPEC");
+    expect(folderScopes(files)).toEqual(["11", "12"]);
+    expect(newSpecFile(files, "Gift cards", "11")).toEqual({ ok: true, file: "SPEC-1103-gift-cards.md" });
+    expect(newSpecFile(files, "Search", "13")).toEqual({ ok: true, file: "SPEC-1301-search.md" });
+    expect(newSpecFile(files, "Search", null).ok).toBe(false);
+    expect(newSpecFile(["01-a.md"], "Next", null)).toEqual({ ok: true, file: "02-next.md" });
   });
 });
 

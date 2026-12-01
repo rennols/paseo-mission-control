@@ -323,7 +323,7 @@ export default function contribute(server: PluginServerContext) {
   });
   paseo.handle(specCreate, async (input, { paseo: api }) => {
     paseo.capture(api);
-    return specs.create(api, input.projectId, input.title);
+    return specs.create(api, input.projectId, input.title, input.scope);
   });
   paseo.handle(inboxFileDiff, async (input) => inbox.fileDiff(input));
   paseo.handle(inboxMarkViewed, async (input) => inbox.markViewed(input));

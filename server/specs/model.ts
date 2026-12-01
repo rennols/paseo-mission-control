@@ -7,7 +7,7 @@
  * one before it in file order; `after: none` waits for nothing.
  */
 import type { SpecEntry, SpecFileStatus, SpecStage, SpecStatus } from "../../shared/specs";
-import { readFrontMatter, sortSpecFiles, specTitle, stepLabel } from "../queue/plan";
+import { previousInScope, readFrontMatter, refNumber, sortSpecFiles, specScope, specTitle, stepLabel } from "../queue/plan";
 
 const FRONT = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
@@ -19,6 +19,8 @@ export interface ParsedSpec {
   after: string[] | null;
   /** `prs:` from the front matter, as written (numbers or URLs). */
   prs: string[];
+  /** `superseded_by:` as written. */
+  supersededBy: string | null;
   goal: string | null;
   stories: string[];
   acceptance: string[];
@@ -52,13 +54,35 @@ const STATUS_WORDS: Record<string, SpecFileStatus> = {
   draft: "draft",
   wip: "draft",
   idea: "draft",
+  proposed: "draft",
   ready: "ready",
   todo: "ready",
   "to do": "ready",
+  approved: "ready",
+  accepted: "ready",
+  implementing: "implementing",
+  "in progress": "implementing",
+  "in-progress": "implementing",
+  in_progress: "implementing",
+  doing: "implementing",
+  active: "implementing",
+  review: "review",
+  "in review": "review",
+  "in-review": "review",
+  in_review: "review",
+  reviewing: "review",
   done: "done",
   complete: "done",
   completed: "done",
+  implemented: "done",
   shipped: "done",
+  merged: "done",
+  superseded: "superseded",
+  superseeded: "superseded",
+  superceded: "superseded",
+  replaced: "superseded",
+  obsolete: "superseded",
+  deprecated: "superseded",
 };
 
 interface Section {
@@ -150,9 +174,10 @@ export function parseSpec(file: string, text: string): ParsedSpec {
     const word = unquote(rawStatus).toLowerCase();
     const known = STATUS_WORDS[word];
     if (known) fileStatus = known;
-    else problems.push(`status: ${unquote(rawStatus)} is not draft, ready or done. Read as ready.`);
+    else problems.push(`status: ${unquote(rawStatus)} is not one of draft, ready, implementing, review, done, superseded. Read as ready.`);
   }
   const rawPrs = frontValue(text, "prs") ?? frontValue(text, "pr");
+  const rawSuperseded = frontValue(text, "superseded_by") ?? frontValue(text, "superseded-by") ?? frontValue(text, "replaced_by");
   const body = text.replace(FRONT, "");
   const all = sections(body);
   const goalSection = all.find((section) => section.level > 0 && GOAL_HEADING.test(section.heading));
@@ -165,6 +190,7 @@ export function parseSpec(file: string, text: string): ParsedSpec {
     fileStatus,
     after: front.after,
     prs: rawPrs ? list(rawPrs) : [],
+    supersededBy: rawSuperseded ? unquote(rawSuperseded) || null : null,
     goal,
     stories: readStories(all),
     acceptance: acceptSection ? listItems(acceptSection.lines).slice(0, 30) : [],
@@ -190,6 +216,12 @@ export interface SpecWork {
   since: number | null;
   agentId: string | null;
   prUrl: string | null;
+}
+
+/** "SPEC-1102-x.md" → "SPEC-1102"; "07-x.md" → "07". */
+export function specId(file: string, num: string): string {
+  const prefix = /^([A-Za-z]+)[-_ ]?\d/.exec(file)?.[1];
+  return prefix ? `${prefix.toUpperCase()}-${num}` : num;
 }
 
 export function specKey(projectId: string, path: string): string {
@@ -230,14 +262,16 @@ export function buildProjectSpecs(projectId: string, inputs: readonly SpecInput[
     const lower = ref.toLowerCase();
     const stem = (file: string) => file.replace(/\.[^.]+$/, "").toLowerCase();
     let index = files.findIndex((file, i) => labels[i]?.toLowerCase() === lower || file.file.toLowerCase() === lower || stem(file.file) === lower);
-    if (index < 0 && /^\d+$/.test(ref)) index = labels.findIndex((label) => /^\d+$/.test(label) && Number(label) === Number(ref));
+    const number = refNumber(ref);
+    if (index < 0 && number !== null) index = labels.findIndex((label) => /^\d+$/.test(label) && Number(label) === Number(number));
     return index;
   }
 
   const waits: number[][] = parsed.map((spec, index) => {
     const out: number[] = [];
     if (spec.after === null) {
-      if (index > 0) out.push(index - 1);
+      const previous = previousInScope(files, index);
+      if (previous >= 0) out.push(previous);
       return out;
     }
     for (const ref of spec.after) {
@@ -272,15 +306,26 @@ export function buildProjectSpecs(projectId: string, inputs: readonly SpecInput[
     if (task?.prUrl && !prs.some((pr) => pr.url === task.prUrl || pr.label === prLabel(task.prUrl as string))) {
       prs.push({ label: prLabel(task.prUrl), url: task.prUrl, merged: task.stage === "merged" });
     }
+    // A queued task moves a draft or ready spec on; a status written in the file otherwise wins.
     let status: SpecStatus = spec.fileStatus;
-    if (spec.fileStatus !== "done" && task && task.stage !== "merged") status = "active";
-    if (status === "draft" && task) status = "active";
+    if (task && (status === "draft" || status === "ready")) {
+      status = task.stage === "merged" ? "done" : task.stage === "review" || task.stage === "pr" || task.stage === "finished" ? "review" : "implementing";
+    }
+    let supersededBy: string | null = null;
+    if (spec.supersededBy) {
+      const target = resolve(spec.supersededBy);
+      if (target >= 0 && target !== index) supersededBy = keys[target] as string;
+      else problems[index]?.push(`superseded_by: ${spec.supersededBy} matches no spec in this folder.`);
+    }
     return {
       key: keys[index] as string,
       projectId,
       path: input.path,
       file: input.file,
       num: spec.num,
+      id: specId(input.file, spec.num),
+      scope: specScope(input.file),
+      supersededBy,
       title: spec.title,
       fileStatus: spec.fileStatus,
       status,
@@ -351,6 +396,45 @@ export function nextNumber(files: readonly string[]): string {
     width = Math.max(width, digits.length);
   }
   return String(max + 1).padStart(width, "0");
+}
+
+/** The folder's SPEC-AANN prefix ("SPEC") when its files use one, else null. */
+export function scopedPrefix(files: readonly string[]): string | null {
+  const counts = new Map<string, number>();
+  for (const file of files) {
+    const prefix = /^([A-Za-z]+)[-_]\d{4}(?=$|[-_. ])/.exec(file)?.[1];
+    if (prefix) counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
+  }
+  let best: string | null = null;
+  for (const [prefix, count] of counts) if (best === null || count > (counts.get(best) ?? 0)) best = prefix;
+  return best;
+}
+
+/** Scopes used in the folder, sorted: ["10", "11", "12"]. */
+export function folderScopes(files: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const file of files) {
+    const scope = /^[A-Za-z]+[-_](\d{2})\d{2}(?=$|[-_. ])/.exec(file)?.[1];
+    if (scope) out.add(scope);
+  }
+  return [...out].sort();
+}
+
+/**
+ * The new spec's file name, following the folder: `SPEC-<scope><NN>-<slug>.md` when it uses
+ * SPEC-AANN names (NN is the next free number in that scope), else `<next NN>-<slug>.md`.
+ */
+export function newSpecFile(files: readonly string[], title: string, scope: string | null): { ok: true; file: string } | { ok: false; message: string } {
+  const prefix = scopedPrefix(files);
+  if (!prefix) return { ok: true, file: `${nextNumber(files)}-${slugify(title)}.md` };
+  if (!scope || !/^\d{2}$/.test(scope)) return { ok: false, message: "Pick a module: two digits, like 11." };
+  let max = 0;
+  for (const file of files) {
+    const match = new RegExp(`^${prefix}[-_]${scope}(\\d{2})(?=$|[-_. ])`, "i").exec(file);
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  if (max >= 99) return { ok: false, message: `Module ${scope} has no free numbers left.` };
+  return { ok: true, file: `${prefix}-${scope}${String(max + 1).padStart(2, "0")}-${slugify(title)}.md` };
 }
 
 export function newSpecText(title: string): string {

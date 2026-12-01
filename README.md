@@ -203,19 +203,26 @@ On a phone the list shows the same lanes; the detail keeps the file list and Ope
 The Specs tab is the spec explorer: every git project on this host, its `docs/specs` (or `specs`)
 folder, one row per `.md` file (README.md skipped, at most 200, 64 KB each read).
 
-- **Status** is `status:` in the front matter: `draft`, `ready` or `done` (`wip`, `todo`,
-  `shipped` and a few others are read as those). No status means ready. While a task queued from
-  the spec is queued, working, needs you, in review or in a PR, the spec shows as In progress with
-  that stage; the file is not touched for that.
+- **Status** is `status:` in the front matter, in lifecycle order: `draft`, `ready`, `implementing`,
+  `review`, `done`, `superseded` (`wip`, `in progress`, `in review`, `shipped`, `superseeded`,
+  `obsolete` and a few others are read as those). No status means ready. `superseded_by: SPEC-1203`
+  links the replacement. While a task queued from a draft or ready spec runs, the spec shows as
+  Implementing (Review once it is in review or a PR, Done once merged) with that stage; the file is
+  not touched for that. Done and superseded specs fold under "N finished" in each group.
+- **Names**: `NN-slug.md`, or `SPEC-AANN-slug.md` where AA is the module and NN the number in it
+  (`SPEC-1102-feature-flags.md`: module 11, spec 02). Prefixed folders group rows by module with a
+  progress bar.
 - **Stories** are the `###` headings under a `## User stories` (or `## Stories`) heading, else the
   list items there. "Story 2:" and "US-2 –" prefixes are dropped. No section: one agent does it all.
-- **Links** use the Queue's plan rule: `after: 03, 05`, `after: none`, else the spec before it.
+- **Links** use the Queue's plan rule: `after: 03, 05` (or `SPEC-1102`, or a file name), `after: none`,
+  else the spec before it (in the same module, for SPEC-AANN names).
   The reader lists Waits for and Unblocks; the map view draws each project as chains.
 - **Problems** get a triangle: an `after:` that names no spec, a cycle, two specs with one number,
   an unknown status word.
-- **Writes, only on click** (unsandboxed, flagged here on purpose): Draft / Ready / Done rewrite the
+- **Writes, only on click** (unsandboxed, flagged here on purpose): the status buttons rewrite the
   `status:` line; Edit → Save writes the text unless the file changed on disk since you opened it;
-  New spec creates `<folder>/<next NN>-<slug>.md` from a template as a draft (and `docs/specs` when
+  New spec creates `<folder>/<next NN>-<slug>.md`, or `SPEC-<AA><next NN>-<slug>.md` in the module
+  you pick, from a template as a draft (and `docs/specs` when
   the project has none). Each write is a temp file in the same folder, then a rename, inside the
   project only (symlinks checked). Nothing is committed: you commit.
 

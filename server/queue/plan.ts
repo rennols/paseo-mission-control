@@ -78,9 +78,35 @@ function stem(file: string): string {
   return file.replace(/\.[^.]+$/, "");
 }
 
-/** "03-billing.md" → "03". A file without a leading number uses its name without the extension. */
+/** A leading number, alone or after a word prefix: "03-x" → "03", "SPEC-1102-x" → "1102". */
+const NUMBERED = /^(?:[A-Za-z]+[-_ ]?)?(\d+)(?=$|[-_. ])/;
+
+/**
+ * "03-billing.md" → "03", "SPEC-1102-feature-flags.md" → "1102". A file without a number uses its
+ * name without the extension.
+ */
 export function stepLabel(file: string): string {
-  return /^(\d+)/.exec(file)?.[1] ?? stem(file);
+  return NUMBERED.exec(stem(file))?.[1] ?? stem(file);
+}
+
+/**
+ * The scope (module) of a SPEC-AANN file: "SPEC-1102-x.md" → "11". Null for other names, such as
+ * "03-x.md". Without `after:`, a spec waits for the one before it in the same scope.
+ */
+export function specScope(file: string): string | null {
+  return /^[A-Za-z]+[-_ ]?(\d{2})\d{2}(?=$|[-_. ])/.exec(stem(file))?.[1] ?? null;
+}
+
+/** Index of the spec before `index` in the same scope, or -1. */
+export function previousInScope(files: readonly { file: string }[], index: number): number {
+  const scope = specScope(files[index]?.file ?? "");
+  for (let i = index - 1; i >= 0; i--) if (specScope(files[i]?.file ?? "") === scope) return i;
+  return -1;
+}
+
+/** The number a reference names: "03", "3", "SPEC-1105", "SPEC-1105-audit-logging" or a file name. */
+export function refNumber(ref: string): string | null {
+  return NUMBERED.exec(stem(ref.trim()))?.[1] ?? null;
 }
 
 /** The front matter title, else the first Markdown heading, else the file name. */
@@ -90,7 +116,7 @@ export function specTitle(file: string, head: string): string {
   const body = head.replace(/^﻿?---\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)/, "");
   const heading = /^#{1,3}\s+(.+?)\s*#*\s*$/m.exec(body)?.[1];
   if (heading) return heading.slice(0, 120);
-  return stem(file).replace(/^\d+[-_. ]*/, "").replace(/[-_]+/g, " ").trim() || stem(file);
+  return stem(file).replace(/^(?:[A-Za-z]+[-_ ]?)?\d+[-_. ]*/, "").replace(/[-_]+/g, " ").trim() || stem(file);
 }
 
 /** Natural order, so `2-x.md` comes before `10-x.md`. */
@@ -121,7 +147,8 @@ export function planSpecs(input: readonly SpecFile[]): SpecPlan {
   function resolve(ref: string): number {
     const lower = ref.toLowerCase();
     let index = files.findIndex((file, i) => labels[i]?.toLowerCase() === lower || file.file.toLowerCase() === lower || stem(file.file).toLowerCase() === lower);
-    if (index < 0 && /^\d+$/.test(ref)) index = labels.findIndex((label) => /^\d+$/.test(label) && Number(label) === Number(ref));
+    const number = refNumber(ref);
+    if (index < 0 && number !== null) index = labels.findIndex((label) => /^\d+$/.test(label) && Number(label) === Number(number));
     return index;
   }
 
@@ -129,7 +156,8 @@ export function planSpecs(input: readonly SpecFile[]): SpecPlan {
     const front = readFrontMatter(file.head);
     const after: number[] = [];
     if (front.after === null) {
-      if (index > 0) after.push(index - 1);
+      const previous = previousInScope(files, index);
+      if (previous >= 0) after.push(previous);
     } else {
       for (const ref of front.after) {
         const target = resolve(ref);

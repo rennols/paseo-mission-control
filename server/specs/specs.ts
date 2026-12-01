@@ -19,7 +19,7 @@ import type { SpecFileStatus, SpecProject, SpecStage, SpecsSnapshot } from "../.
 import type { PluginLogger as Logger } from "../log";
 import type { CatalogService, Project } from "../queue/catalog";
 import type { StateStore } from "../state/store";
-import { type SpecInput, type SpecWork, buildProjectSpecs, newSpecText, nextNumber, slugify, withStatus } from "./model";
+import { type SpecInput, type SpecWork, buildProjectSpecs, folderScopes, newSpecFile, newSpecText, scopedPrefix, withStatus } from "./model";
 
 export const SPEC_FOLDERS = ["docs/specs", "specs"] as const;
 const MAX_FILES = 200;
@@ -37,7 +37,7 @@ export interface SpecsService {
   read(projectId: string, relative: string): Promise<{ ok: boolean; message: string; text: string; editedAt: number }>;
   setStatus(projectId: string, relative: string, status: SpecFileStatus): Promise<Result>;
   save(projectId: string, relative: string, text: string, editedAt: number): Promise<Result>;
-  create(paseo: PaseoApi, projectId: string, title: string): Promise<Result & { path: string | null }>;
+  create(paseo: PaseoApi, projectId: string, title: string, scope: string | null): Promise<Result & { path: string | null }>;
   stop(): void;
 }
 
@@ -205,9 +205,10 @@ export function createSpecs(deps: {
         specs = buildProjectSpecs(files.project.id, files.inputs, (relative) => work.get(`${files.project.path}\0${relative}`) ?? null);
       } catch (error) {
         log.error("specs", `Could not read the specs of ${files.project.name}`, error);
-        return { id: files.project.id, name: files.project.name, folder: files.folder, specs: [], error: message(error) };
+        return { id: files.project.id, name: files.project.name, folder: files.folder, prefix: null, scopes: [], specs: [], error: message(error) };
       }
-      return { id: files.project.id, name: files.project.name, folder: files.folder, specs, error: files.error };
+      const names = files.inputs.map((input) => input.file);
+      return { id: files.project.id, name: files.project.name, folder: files.folder, prefix: scopedPrefix(names), scopes: folderScopes(names), specs, error: files.error };
     });
     return { generatedAt: Date.now(), hostLabel: deps.hostLabel(), ready, projects: out, error };
   }
@@ -359,7 +360,7 @@ export function createSpecs(deps: {
         return { ok: false, message: `Could not write the spec: ${message(caught)}` };
       }
     },
-    async create(paseo, projectId, title) {
+    async create(paseo, projectId, title, scope) {
       let project = projects.find((entry) => entry.project.id === projectId);
       if (!project) {
         await this.rescan(paseo);
@@ -378,7 +379,9 @@ export function createSpecs(deps: {
           if (!inside(root, folderPath)) return { ok: false, message: "docs/specs points outside the project.", path: null };
         }
         const names = (await readdir(folderPath)).filter((name) => /\.md$/i.test(name));
-        const file = `${nextNumber(names)}-${slugify(title)}.md`;
+        const named = newSpecFile(names, title, scope);
+        if (!named.ok) return { ok: false, message: named.message, path: null };
+        const file = named.file;
         const target = path.join(folderPath, file);
         await writeFile(target, newSpecText(title.trim()), { encoding: "utf8", flag: "wx" });
         log.info("specs", "Created spec", { file: target });
