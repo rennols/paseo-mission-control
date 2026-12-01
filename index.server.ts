@@ -3,6 +3,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { DEFAULT_CHAT_SETTINGS, chatSettings, chatSettingsWatch, type ChatSettings } from "./shared/chat";
 import { dismissNeed, extendTime, liveWatch, needsCountWatch, respondPermission, rowBadgesWatch, sendHint } from "./shared/live";
 import { overnightReportWatch } from "./shared/report";
+import { specCreate, specRead, specSave, specSetStatus, specsWatch } from "./shared/specs";
 import {
   addPlan,
   addTask,
@@ -50,6 +51,7 @@ import { createTaskQueue } from "./server/queue/queue";
 import { createWorkFeed } from "./server/queue/work-feed";
 import { resolveStateDirectory } from "./server/paths";
 import { createRadar } from "./server/radar/radar";
+import { createSpecs } from "./server/specs/specs";
 import { openStateStore } from "./server/state/store";
 import { createWatchdog } from "./server/watchdog/watchdog";
 
@@ -172,6 +174,10 @@ export default function contribute(server: PluginServerContext) {
   const work = createWorkFeed(queue, inbox, () => hosts.self().label, log, report);
   const offRegistryWork = registry.onChange(() => work.changed());
   const offNeedsWork = needs.onChange(() => work.changed());
+  // Specs tab: reads each project's docs/specs; stages follow the queue and the Review inbox.
+  const specs = createSpecs({ catalog, queueSnapshot: () => queue.snapshot(hosts.self().label), store, hostLabel: () => hosts.self().label, log });
+  const offQueueSpecs = queue.onChange(() => specs.workChanged());
+  const offRegistrySpecs = registry.onChange(() => specs.workChanged());
 
   // The SDK arrives with the first hook, RPC or subscription (Paseo 0.17.4 doesn't give it to the
   // entry function). Everything that needs it starts then.
@@ -297,6 +303,28 @@ export default function contribute(server: PluginServerContext) {
     paseo.capture(api);
     return inbox.sendBack(api, input);
   });
+  paseo.handle(specsWatch, (_input, { paseo: api, push, signal }) => {
+    paseo.capture(api);
+    const remove = specs.addWatcher(push);
+    void specs.rescan(api).catch((error: unknown) => log.error("specs", "Rescan failed", error));
+    signal.addEventListener("abort", remove, { once: true });
+  });
+  paseo.handle(specRead, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specs.read(input.projectId, input.path);
+  });
+  paseo.handle(specSetStatus, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specs.setStatus(input.projectId, input.path, input.status);
+  });
+  paseo.handle(specSave, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specs.save(input.projectId, input.path, input.text, input.editedAt);
+  });
+  paseo.handle(specCreate, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specs.create(api, input.projectId, input.title);
+  });
   paseo.handle(inboxFileDiff, async (input) => inbox.fileDiff(input));
   paseo.handle(inboxMarkViewed, async (input) => inbox.markViewed(input));
   paseo.handle(inboxComment, async (input) => inbox.comment(input));
@@ -309,6 +337,9 @@ export default function contribute(server: PluginServerContext) {
 
   return async () => {
     queue.stop();
+    specs.stop();
+    offQueueSpecs();
+    offRegistrySpecs();
     inbox.stop();
     work.stop();
     offRegistryWork();

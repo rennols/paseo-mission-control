@@ -24,6 +24,7 @@ with plugin rows would break Paseo's own folding.
 | `server/watchdog/` | Daemon subprocess | Turn analysis, counting rules, read-only git check, hook wiring. |
 | `server/needs/` | Daemon subprocess | Needs you items and the card actions (RPC handlers). |
 | `server/live/` | Daemon subprocess | Agent registry, lanes, host directories, the snapshot feed. |
+| `server/specs/` | Daemon subprocess | Specs tab: reads and watches each project's `docs/specs`, links `after:`, writes a spec only on click. |
 | `server/queue/` | Daemon subprocess | Task queue, slot rules, dispatcher, unattended stop, Add task catalog, plans (spec folders with dependencies). |
 | `server/report/` | Daemon subprocess | Overnight report: window and per-run rules, built from stored state only. |
 | `server/inbox/` | Daemon subprocess | Review inbox: read-only git review, one file's diff on click, commit/push/`gh pr create` on click. |
@@ -196,6 +197,31 @@ for this host, oldest first; each item carries a tag with its project's name.
    following a PR.
 
 On a phone the list shows the same lanes; the detail keeps the file list and Open PR / Send back.
+
+## Specs tab
+
+The Specs tab is the spec explorer: every git project on this host, its `docs/specs` (or `specs`)
+folder, one row per `.md` file (README.md skipped, at most 200, 64 KB each read).
+
+- **Status** is `status:` in the front matter: `draft`, `ready` or `done` (`wip`, `todo`,
+  `shipped` and a few others are read as those). No status means ready. While a task queued from
+  the spec is queued, working, needs you, in review or in a PR, the spec shows as In progress with
+  that stage; the file is not touched for that.
+- **Stories** are the `###` headings under a `## User stories` (or `## Stories`) heading, else the
+  list items there. "Story 2:" and "US-2 –" prefixes are dropped. No section: one agent does it all.
+- **Links** use the Queue's plan rule: `after: 03, 05`, `after: none`, else the spec before it.
+  The reader lists Waits for and Unblocks; the map view draws each project as chains.
+- **Problems** get a triangle: an `after:` that names no spec, a cycle, two specs with one number,
+  an unknown status word.
+- **Writes, only on click** (unsandboxed, flagged here on purpose): Draft / Ready / Done rewrite the
+  `status:` line; Edit → Save writes the text unless the file changed on disk since you opened it;
+  New spec creates `<folder>/<next NN>-<slug>.md` from a template as a draft (and `docs/specs` when
+  the project has none). Each write is a temp file in the same folder, then a rename, inside the
+  project only (symlinks checked). Nothing is committed: you commit.
+
+Test on a real daemon: register a project with `paseo project create <path>`, put a few specs in
+`<path>/docs/specs`, open Mission Control → Specs. Edit a file in your editor and the row updates
+(fs.watch). Click Draft and check `git diff` shows only the `status:` line.
 
 ## Queue plans
 
