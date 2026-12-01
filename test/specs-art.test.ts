@@ -1,0 +1,39 @@
+import { describe, expect, it } from "vitest";
+import { MAP_NODE, layoutMap, mapEdgesSvg, specGlyphSvg, storyDotsSvg, warnSvg, type SpecPalette } from "../client/specs-art";
+
+const P: SpecPalette = { draft: "#999", ready: "#111", active: "#0a0", done: "#0b0", warn: "#c80", line: "#ddd", doneLine: "#8c8", bg: "#fff", onFill: "#fff" };
+
+describe("specs art", () => {
+  it("draws a distinct shape per status", () => {
+    const shapes = (["draft", "ready", "active", "done"] as const).map((status) => specGlyphSvg(P, status, 16));
+    expect(new Set(shapes).size).toBe(4);
+    expect(shapes[0]).toContain("stroke-dasharray");
+    expect(shapes[3]).toContain("<path");
+    expect(warnSvg(P, 14)).toContain(P.warn);
+  });
+
+  it("caps story dots at 8", () => {
+    const eight = storyDotsSvg(P, 8, "ready");
+    expect(storyDotsSvg(P, 20, "ready").width).toBe(eight.width);
+    expect(storyDotsSvg(P, 3, "done").svg.match(/<circle/g)?.length).toBe(3);
+  });
+
+  it("lays out the map by depth and survives cycles", () => {
+    const nodes = [
+      { key: "a", waitsFor: [] },
+      { key: "b", waitsFor: ["a"] },
+      { key: "c", waitsFor: ["b"] },
+      { key: "d", waitsFor: ["b"] },
+      { key: "x", waitsFor: ["y"] },
+      { key: "y", waitsFor: ["x"] },
+    ];
+    const { places, width } = layoutMap(nodes);
+    const col = (key: string) => places.find((place) => place.key === key)?.col;
+    expect([col("a"), col("b"), col("c"), col("d")]).toEqual([0, 1, 2, 2]);
+    expect(places.find((place) => place.key === "d")?.row).toBe(1);
+    expect(width).toBe(3 * MAP_NODE.W + 2 * MAP_NODE.gapX);
+    const svg = mapEdgesSvg(P, nodes, places, width, 200, new Set(["a"]));
+    expect(svg.match(/<path/g)?.length).toBe(5);
+    expect(svg).toContain(P.doneLine);
+  });
+});

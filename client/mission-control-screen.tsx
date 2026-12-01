@@ -1,7 +1,7 @@
 /**
- * The Mission Control screen: four tabs, Live, Office, Queue and Review inbox (PRD: Mission
- * Control screen; Office added 2026-11-26). The tab labels carry the queued and ready-for-review counts the server pushes on
- * `work.count.watch`. Open on a tab with the screen param `tab` ("live", "office", "queue" or "inbox").
+ * The Mission Control screen: five tabs, Live, Specs, Office, Queue and Review inbox (PRD: Mission
+ * Control screen; Office added 2026-11-26, Specs 2026-12-01). The tab labels carry the queued and ready-for-review counts the server pushes on
+ * `work.count.watch`. Open on a tab with the screen param `tab` ("live", "specs", "office", "queue" or "inbox").
  */
 import { useSubscription, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { useState } from "react";
@@ -14,12 +14,13 @@ import { LiveScreen } from "./live-screen";
 import { OfficeScreen } from "./office-screen";
 import { FONT, Pill, tint } from "./parts";
 import { QueueScreen } from "./queue-screen";
+import { SpecsScreen } from "./specs-screen";
 
-type Tab = "live" | "office" | "queue" | "inbox";
+type Tab = "live" | "specs" | "office" | "queue" | "inbox";
 
 export function MissionControlScreen(props: PluginScreenProps) {
   const { theme, layout, params } = props;
-  const initial: Tab = params.tab === "office" || params.tab === "queue" || params.tab === "inbox" ? params.tab : "live";
+  const initial: Tab = params.tab === "specs" || params.tab === "office" || params.tab === "queue" || params.tab === "inbox" ? params.tab : "live";
   const [tab, setTab] = useState<Tab>(initial);
   const [liveView, setLiveView] = useState<"board" | "tree">("board");
   // A Review card opens its item in the Review inbox; the key remounts the inbox on it.
@@ -37,6 +38,7 @@ export function MissionControlScreen(props: PluginScreenProps) {
   // the Queue or Review tab too), Queue the waiting tasks, Review inbox the worktrees to review.
   const tabs: { key: Tab; label: string; count: number | null; spoken: string }[] = [
     { key: "live", label: "Live", count: needsOpen, spoken: "need you" },
+    { key: "specs", label: "Specs", count: null, spoken: "" },
     { key: "office", label: "Office", count: null, spoken: "" },
     { key: "queue", label: "Queue", count: counts ? counts.queued : null, spoken: "queued" },
     // "Review" on a phone, so the three tabs and the need-you badge fit one line at 360 px.
@@ -101,6 +103,8 @@ export function MissionControlScreen(props: PluginScreenProps) {
               <LiveScreen {...props} />
             </View>
           )
+        ) : tab === "specs" ? (
+          <SpecsScreen {...props} onShowBoard={() => setTab("live")} />
         ) : tab === "office" ? (
           <OfficeScreen {...props} onOpenLive={() => setTab("live")} />
         ) : tab === "queue" ? (
