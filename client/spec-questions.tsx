@@ -55,7 +55,7 @@ export function SpecQuestions({ theme, spec, compact }: { theme: PluginTheme; sp
 
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: compact ? 14 : 28, paddingTop: 18, gap: 14, maxWidth: 820 }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: compact ? 14 : 32, paddingTop: 18, gap: 14, maxWidth: 840 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <Text style={{ color: c.foreground, fontSize: 17, fontWeight: "650" as never, flex: 1 }}>
             {questions.length === 1 ? "1 open question" : `${questions.length} open questions`}
@@ -157,7 +157,7 @@ export function SpecQuestions({ theme, spec, compact }: { theme: PluginTheme; sp
           );
         })}
       </ScrollView>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", paddingHorizontal: compact ? 14 : 28, paddingVertical: 12, borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.surface1 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", paddingHorizontal: compact ? 14 : 32, paddingVertical: 12, borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.surface1 }}>
         <View style={{ flex: 1, minWidth: 160, gap: 2 }}>
           <Text style={{ color: c.foreground, fontSize: FONT.body, fontWeight: "600" }}>
             {answered.length} of {questions.length} answered

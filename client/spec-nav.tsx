@@ -52,7 +52,8 @@ function Section({ theme, title, count }: { theme: PluginTheme; title: string; c
 function SpecRow({ theme, item, selected, onPress, now, indent = 0, showProject = true }: { theme: PluginTheme; item: NavItem; selected: boolean; onPress: () => void; now: number; indent?: number; showProject?: boolean }) {
   const c = theme.colors;
   const { spec, project } = item;
-  const right = spec.stage ? (spec.stageSince ? formatElapsed(now - spec.stageSince) : SPEC_STAGE_LABEL[spec.stage].toLowerCase()) : spec.questionCount > 0 ? `${spec.questionCount}?` : "";
+  const right = spec.stage ? (spec.stageSince ? formatElapsed(now - spec.stageSince) : SPEC_STAGE_LABEL[spec.stage].toLowerCase()) : "";
+  const questions = !spec.stage && spec.questionCount > 0 ? spec.questionCount : 0;
   return (
     <Pressable
       accessibilityRole="button"
@@ -78,6 +79,12 @@ function SpecRow({ theme, item, selected, onPress, now, indent = 0, showProject 
         {spec.title}
       </Text>
       {right ? <Text style={{ color: spec.stage === "needs" ? c.statusDanger : c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{right}</Text> : null}
+      {questions ? (
+        <View accessible accessibilityLabel={`${questions} open questions`} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+          <LineIcon name="message-square" size={11} color={c.foregroundMuted} />
+          <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{questions}</Text>
+        </View>
+      ) : null}
     </Pressable>
   );
 }
@@ -227,7 +234,11 @@ export function SpecNav({
                         {project.folder ? `${closed} of ${project.specs.length}` : "no specs"}
                       </Text>
                     </View>
-                    {project.specs.length > 0 ? <Bar theme={theme} specs={project.specs} /> : null}
+                    {project.specs.length > 0 ? (
+                      <View style={{ flexDirection: "row" }}>
+                        <Bar theme={theme} specs={project.specs} />
+                      </View>
+                    ) : null}
                   </Pressable>
                   {open && project.error ? <Text style={{ color: c.statusDanger, fontSize: FONT.meta, paddingHorizontal: 20 }}>{project.error}</Text> : null}
                   {groups

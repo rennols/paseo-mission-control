@@ -64,7 +64,7 @@ function Heading({ theme, children, right }: { theme: PluginTheme; children: Rea
 }
 
 /** Draft → Ready → Implementing → Review → Done, with where this spec is. */
-function Lifecycle({ theme, spec }: { theme: PluginTheme; spec: SpecEntry }) {
+function Lifecycle({ theme, spec, compact }: { theme: PluginTheme; spec: SpecEntry; compact: boolean }) {
   const c = theme.colors;
   const at = spec.status === "superseded" ? -1 : LIFECYCLE.indexOf(spec.status);
   return (
@@ -78,7 +78,9 @@ function Lifecycle({ theme, spec }: { theme: PluginTheme; spec: SpecEntry }) {
               <View style={{ width: now ? 12 : 9, height: now ? 12 : 9, borderRadius: 6, backgroundColor: past ? c.statusSuccess : now ? c.foreground : "transparent", borderWidth: past || now ? 0 : 1.5, borderColor: c.border }} />
               {index < LIFECYCLE.length - 1 ? <View style={{ flex: 1, height: 2, marginHorizontal: 4, borderRadius: 1, backgroundColor: past ? tint(c.statusSuccess, 0.6) : c.border }} /> : null}
             </View>
-            <Text style={{ color: now ? c.foreground : c.foregroundMuted, fontSize: FONT.meta, fontWeight: now ? "700" : "500" }}>{SPEC_STATUS_LABEL[status]}</Text>
+            <Text numberOfLines={1} style={{ color: now ? c.foreground : c.foregroundMuted, fontSize: compact ? 11 : FONT.meta, fontWeight: now ? "700" : "500", opacity: compact && !now ? 0 : 1 }}>
+              {SPEC_STATUS_LABEL[status]}
+            </Text>
           </View>
         );
       })}
@@ -211,13 +213,13 @@ export function SpecPage({
         </Text>
         <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>edited {ago(now, spec.editedAt)}</Text>
       </View>
-      <View style={{ flexDirection: compact ? "column" : "row", alignItems: compact ? "flex-start" : "center", gap: 12 }}>
-        <Text style={{ flex: compact ? undefined : 1, color: c.foreground, fontSize: compact ? 22 : 28, fontWeight: "700", letterSpacing: -0.4 }} numberOfLines={2}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 16, rowGap: 10 }}>
+        <Text style={{ flexGrow: 1, flexShrink: 1, flexBasis: 280, color: c.foreground, fontSize: compact ? 22 : 28, fontWeight: "700", letterSpacing: -0.4 }} numberOfLines={2}>
           <Text style={{ color: c.foregroundMuted, fontWeight: "500" }}>{spec.num} </Text>
           {spec.title}
         </Text>
-        <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-          <TextButton theme={theme} icon="message-square" label="Open questions" badge={spec.questions.length || undefined} on={mode === "questions"} onPress={() => onMode(mode === "questions" ? "read" : "questions")} />
+        <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", flexShrink: 1, maxWidth: "100%" }}>
+          <TextButton theme={theme} icon="message-square" label={compact ? "Questions" : "Open questions"} badge={spec.questions.length || undefined} on={mode === "questions"} onPress={() => onMode(mode === "questions" ? "read" : "questions")} />
           <View style={{ zIndex: 30 }}>
             <TextButton theme={theme} icon="list-tree" label="Refactor" on={menu === "refactor"} onPress={() => setMenu(menu === "refactor" ? null : "refactor")} accessibilityLabel="Refactor this spec with the spec agent">
               <LineIcon name="chevron-down" size={13} color={c.foregroundMuted} />
@@ -254,7 +256,7 @@ export function SpecPage({
               </Menu>
             ) : null}
           </View>
-          <TextButton theme={theme} icon="eye" label="Review spec" strong={mode !== "review"} on={mode === "review"} onPress={() => onMode(mode === "review" ? "read" : "review")} />
+          <TextButton theme={theme} icon="eye" label={compact ? "Review" : "Review spec"} strong={mode !== "review"} on={mode === "review"} onPress={() => onMode(mode === "review" ? "read" : "review")} />
         </View>
       </View>
     </View>
@@ -388,7 +390,7 @@ export function SpecPage({
               </Fact>
             ))}
           </View>
-          {spec.status !== "superseded" ? <Lifecycle theme={theme} spec={spec} /> : null}
+          {spec.status !== "superseded" ? <Lifecycle theme={theme} spec={spec} compact={compact} /> : null}
 
           {proposal ? (
             <Pressable accessibilityRole="button" onPress={() => onMode("changes")} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 18, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: tint(c.accent, 0.5), backgroundColor: hovered ? tint(c.accent, 0.12) : tint(c.accent, 0.07) })}>

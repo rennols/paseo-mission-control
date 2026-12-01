@@ -455,11 +455,16 @@ export function slimSpec(spec: SpecEntry): SpecEntry {
 
 const VAGUE = /\b(nice|nicely|good|better|fast|quick|quickly|easy|easily|intuitive|user[- ]friendly|clean|simple|properly|appropriate|appropriately|seamless|seamlessly|robust|efficient|efficiently|modern|beautiful|smooth|smoothly|as expected|reasonable|reasonably|works well)\b/i;
 const STORY_FORM = /\bas an?\s+.+?\bi\s+(want|need|can)\b/i;
-const STOP = new Set(["about", "after", "again", "being", "board", "could", "every", "other", "should", "their", "there", "these", "those", "under", "which", "while", "would", "where", "users", "using", "story", "able", "want", "need", "so that"]);
+const STOP = new Set(["about", "after", "again", "also", "being", "board", "boards", "could", "every", "from", "have", "into", "lead", "member", "more", "need", "other", "should", "some", "story", "team", "than", "that", "their", "them", "then", "there", "these", "they", "this", "those", "under", "user", "users", "using", "want", "when", "where", "which", "while", "will", "with", "would", "able"]);
 
 function words(text: string): Set<string> {
   const out = new Set<string>();
-  for (const word of text.toLowerCase().match(/[a-z][a-z-]{4,}/g) ?? []) if (!STOP.has(word)) out.add(word.slice(0, 5));
+  for (const word of text.toLowerCase().match(/[a-z][a-z-]{3,}/g) ?? []) {
+    if (STOP.has(word)) continue;
+    // A rough stem: "cards" and "card", "labelled" and "labels", "filtering" and "filter" meet.
+    const stem = word.replace(/(ing|ed|es|s)$/, "").slice(0, 5);
+    if (stem.length >= 4) out.add(stem);
+  }
   return out;
 }
 
@@ -509,7 +514,7 @@ export function specHints(spec: ParsedSpec, self: number, ids: readonly string[]
     const acceptWords = spec.acceptance.map(words);
     // Words most stories share (the spec's topic, e.g. "label") say nothing about one story.
     const storyWords = spec.stories.map((_, index) => words(storyText(spec, index)));
-    const common = new Set(words(spec.title));
+    const common = new Set<string>();
     if (storyWords.length >= 3) {
       const seen = new Map<string, number>();
       for (const set of storyWords) for (const word of set) seen.set(word, (seen.get(word) ?? 0) + 1);

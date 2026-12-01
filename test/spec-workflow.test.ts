@@ -116,3 +116,46 @@ describe("proposals", () => {
     expect(trimmed.map((line) => line.text)).toEqual(["… 9 unchanged lines", "l9", "l10", "L10", "l11", "… 8 unchanged lines"]);
   });
 });
+
+describe("review state and the spec agent's text", async () => {
+  const { applyReviewPatch } = await import("../server/specs/review");
+  const { commentsMessage, firstMessage, foldTimeline, specPreamble } = await import("../server/specs/agent-text");
+
+  it("un-reads sections when the file changed, and keeps ticks and comments", () => {
+    let review = applyReviewPatch(null, { op: "read", section: "goal", on: true, editedAt: 1 }, 10, () => "c1");
+    review = applyReviewPatch(review, { op: "check", check: "goal", mark: "yes", why: "" }, 10);
+    review = applyReviewPatch(review, { op: "comment", target: "story:3", quote: "weekly email", kind: "change", text: "Move it" }, 11, () => "c1");
+    expect(review).toMatchObject({ editedAt: 1, read: ["goal"], checks: { goal: "yes" }, comments: [{ id: "c1", sentAt: null }] });
+    review = applyReviewPatch(review, { op: "read", section: "stories", on: true, editedAt: 2 }, 12);
+    expect(review?.read).toEqual(["stories"]);
+    expect(review?.checks).toEqual({ goal: "yes" });
+    expect(applyReviewPatch(review, { op: "check", check: "goal", mark: null, why: "" }, 13)?.checks).toEqual({});
+    expect(applyReviewPatch(review, { op: "uncomment", commentId: "c1" }, 13)?.comments).toEqual([]);
+    expect(applyReviewPatch(review, { op: "reset" }, 13)).toBeNull();
+  });
+
+  it("hides the rules in the chat and joins agent chunks", () => {
+    const first = firstMessage(specPreamble({ id: "SPEC-1205", title: "Labels", path: "docs/specs/x.md" }, "blueprint", "/p/docs/specs/x.md"), "Split it");
+    const messages = foldTimeline(
+      [
+        { item: { type: "user_message", text: first }, timestamp: "2026-12-01T10:00:00Z" },
+        { item: { type: "assistant_message", text: "Here ", messageId: "m1" } },
+        { item: { type: "assistant_message", text: "you go.", messageId: "m1" } },
+        { item: { type: "tool_call" } },
+        { item: { type: "assistant_message", text: "Done." } },
+      ],
+      5,
+    );
+    expect(messages.map((message) => [message.role, message.text])).toEqual([
+      ["user", "Split it"],
+      ["agent", "Here you go."],
+      ["agent", "Done."],
+    ]);
+    expect(first).toContain("Don't create, edit or delete any file");
+  });
+
+  it("writes review comments as one message", () => {
+    const text = commentsMessage([{ id: "1", target: "story:3", quote: "weekly email", kind: "change", text: "Move it", at: 1, sentAt: null }]);
+    expect(text).toContain('- Change request on Story 4 ("weekly email"): Move it');
+  });
+});

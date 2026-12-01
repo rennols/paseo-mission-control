@@ -178,7 +178,7 @@ export function SpecReviewPage({ theme, spec, review, compact }: { theme: Plugin
   }
 
   const readingBody = (
-    <View style={{ padding: compact ? 12 : 24, paddingTop: 16, gap: 14, maxWidth: 820 }}>
+    <View style={{ padding: compact ? 12 : 24, paddingLeft: compact ? 12 : 16, paddingTop: 16, gap: 14, maxWidth: 840 }}>
       {changedSince ? (
         <View style={{ flexDirection: "row", gap: 8, padding: 10, borderRadius: 9, backgroundColor: tint(c.statusWarning, 0.12) }}>
           <LineIcon name="pencil" size={14} color={c.statusWarning} />
