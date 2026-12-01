@@ -1,829 +1,179 @@
 /**
- * Specs tab: every project's `docs/specs` on this host. A toolbar (project chips, status counts that
- * filter, search, list or map), a list grouped by project, and a reader for the selected
- * spec with its status switch, goal, stories, acceptance, links and PRs. Edit opens the raw file.
- * The map draws each project's specs as chains from their `after:` lines.
+ * Specs tab: the home of spec-based development. Three parts on a desk: the navigator (find,
+ * Needs you, Working, every project with its modules), the spec page (the spec itself, open
+ * questions, refactor, review) and beside it the chat with the spec's agent. On a phone the
+ * navigator fills the screen and a spec opens over it, with Spec and Chat as two tabs.
  *
- * On a phone the list fills the screen and a spec opens over it with a back button.
- * Data comes from `specs.watch`; every change is an RPC that writes the file (never commits).
+ * Data: `specs.watch` sends every spec without its text; `specs.detail` loads the open one in full
+ * and again whenever its file changes. Every change is an RPC you click; nothing is sent to an
+ * agent or written to a file on its own.
  */
-import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useSubscription, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Pressable, Text, TextInput as RNTextInput, View } from "react-native";
-import type { StepStatus } from "../shared/queue";
-import {
-  SPEC_STAGE_LABEL,
-  SPEC_STATUSES,
-  isClosed,
-  SPEC_STATUS_LABEL,
-  specRead,
-  specSave,
-  specSetStatus,
-  specsWatch,
-  type SpecEntry,
-  type SpecFileStatus,
-  type SpecProject,
-  type SpecStage,
-  type SpecStatus,
-  type SpecsSnapshot,
-} from "../shared/specs";
-import { projectSlot } from "./board-model";
-import { Button, FONT, LineIcon, MONO, ScreenState, formatElapsed, tint } from "./parts";
-import { glyphSvg } from "./queue-art";
-import { SvgBox, artPalette } from "./queue-board";
-import { MAP_NODE, layoutMap, mapEdgesSvg, specGlyphSvg, storyDotsSvg, warnSvg, type SpecPalette } from "./specs-art";
+import { useEffect, useMemo, useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import { specDetail, specReviewsWatch, specsWatch, type ChatWho, type SpecEntry, type SpecProject, type SpecReview, type SpecsSnapshot } from "../shared/specs";
+import { FONT, ScreenState } from "./parts";
+import { SpecChatPanel, useSpecChat } from "./spec-chat";
+import { SpecMap } from "./spec-map";
+import { firstSpec } from "./spec-nav-model";
+import { SpecNav } from "./spec-nav";
+import { SpecPage, type PageMode } from "./spec-page";
 
-const PROJECT_COLORS = ["#2f8a57", "#3a6ad0", "#8a5fd0", "#c27a1a", "#c4486a", "#1f8f9a", "#7a8a2a", "#9a6a4a"];
-const STATUS_ORDER: SpecStatus[] = [...SPEC_STATUSES];
+type Item = { spec: SpecEntry; project: SpecProject };
 
-type Filter = SpecStatus | "problems" | null;
-type ActionResult = { ok: boolean; message: string };
-
-export function specPalette(theme: PluginTheme): SpecPalette {
-  const c = theme.colors;
-  return {
-    draft: c.foregroundMuted,
-    ready: c.foreground,
-    implementing: c.accent,
-    review: c.statusWarning,
-    done: c.statusSuccess,
-    superseded: c.foregroundMuted,
-    warn: c.statusWarning,
-    line: c.border,
-    doneLine: tint(c.statusSuccess, 0.6),
-    bg: c.surface1,
-    onFill: c.surface0,
-  };
+/** The open spec in full, reloaded when its file changes. Falls back to the slim copy meanwhile. */
+function useDetail(slim: SpecEntry | null): SpecEntry | null {
+  const detail = useRpc(specDetail);
+  const [full, setFull] = useState<SpecEntry | null>(null);
+  const key = slim?.key ?? null;
+  const editedAt = slim?.editedAt ?? 0;
+  const status = slim?.status;
+  const stage = slim?.stage;
+  useEffect(() => {
+    if (!key) return;
+    let live = true;
+    void detail({ key })
+      .then((result) => {
+        if (live && result.ok && result.spec) setFull(result.spec);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+    // `detail` is stable for the screen's life; reload on a new file, status or stage.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, editedAt, status, stage]);
+  if (!slim) return null;
+  if (full && full.key === slim.key) return { ...full, status: slim.status, stage: slim.stage, stageSince: slim.stageSince, agentId: slim.agentId, prs: slim.prs };
+  return slim;
 }
-
-function projectColor(name: string): string {
-  return PROJECT_COLORS[projectSlot(name, PROJECT_COLORS.length)] as string;
-}
-
-function useAction() {
-  const toast = useToast();
-  const [busy, setBusy] = useState<string | null>(null);
-  async function run(key: string, action: () => Promise<ActionResult>): Promise<boolean> {
-    setBusy(key);
-    try {
-      const result = await action();
-      if (result.ok) toast.show(result.message);
-      else toast.error(result.message);
-      return result.ok;
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  }
-  return { busy, run };
-}
-
-function matches(spec: SpecEntry, filter: Filter, query: string): boolean {
-  if (filter === "problems" && spec.problems.length === 0) return false;
-  if (filter && filter !== "problems" && spec.status !== filter) return false;
-  if (!query) return true;
-  const q = query.toLowerCase();
-  return spec.title.toLowerCase().includes(q) || spec.id.toLowerCase().includes(q) || spec.path.toLowerCase().includes(q) || spec.stories.some((story) => story.toLowerCase().includes(q));
-}
-
-/** Groups a project's specs by SPEC-AANN scope, in file order; plain names make one group. */
-function scopeGroups(specs: readonly SpecEntry[]): { scope: string | null; specs: SpecEntry[] }[] {
-  const groups: { scope: string | null; specs: SpecEntry[] }[] = [];
-  for (const spec of specs) {
-    const group = groups.find((entry) => entry.scope === spec.scope);
-    if (group) group.specs.push(spec);
-    else groups.push({ scope: spec.scope, specs: [spec] });
-  }
-  return groups;
-}
-
-function ago(now: number, at: number): string {
-  const ms = now - at;
-  if (ms < 60_000) return "just now";
-  if (ms < 3_600_000) return `${Math.floor(ms / 60_000)}m ago`;
-  if (ms < 86_400_000) return `${Math.floor(ms / 3_600_000)}h ago`;
-  return `${Math.floor(ms / 86_400_000)}d ago`;
-}
-
-function stageStep(stage: SpecStage): StepStatus | null {
-  switch (stage) {
-    case "queued":
-      return "waiting";
-    case "blocked":
-      return "blocked";
-    case "running":
-      return "running";
-    case "needs":
-      return "held";
-    case "review":
-      return "review";
-    case "merged":
-    case "finished":
-      return "done";
-    case "pr":
-      return null;
-  }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Small drawings
-// ---------------------------------------------------------------------------------------------
-
-function SpecGlyph({ theme, status, size = 15 }: { theme: PluginTheme; status: SpecStatus; size?: number }) {
-  const palette = specPalette(theme);
-  return <SvgBox svg={specGlyphSvg(palette, status, size)} width={size} height={size} color={theme.colors.foreground} />;
-}
-
-function Warn({ theme, size = 14 }: { theme: PluginTheme; size?: number }) {
-  return <SvgBox svg={warnSvg(specPalette(theme), size)} width={size} height={size} color={theme.colors.statusWarning} />;
-}
-
-function StageGlyph({ theme, stage, size = 16 }: { theme: PluginTheme; stage: SpecStage; size?: number }) {
-  const step = stageStep(stage);
-  if (!step) return <LineIcon name="git-pull-request" size={size} color={theme.colors.accent} />;
-  return <SvgBox svg={glyphSvg(artPalette(theme), step, size)} width={size} height={size} color={theme.colors.foreground} />;
-}
-
-function Dots({ theme, spec }: { theme: PluginTheme; spec: SpecEntry }) {
-  const dots = storyDotsSvg(specPalette(theme), spec.stories.length, spec.status);
-  return (
-    <View accessible accessibilityLabel={`${spec.stories.length} stories`}>
-      <SvgBox svg={dots.svg} width={dots.width} height={dots.height} color={theme.colors.foreground} />
-    </View>
-  );
-}
-
-function ProjectMark({ name, height = 11 }: { name: string; height?: number }) {
-  return <View style={{ width: 3, height, borderRadius: 2, backgroundColor: projectColor(name) }} />;
-}
-
-function Chip({ theme, on, onPress, label, children }: { theme: PluginTheme; on: boolean; onPress: () => void; label: string; children: ReactNode }) {
-  const c = theme.colors;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: on }}
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({
-        height: 28,
-        paddingHorizontal: 10,
-        borderRadius: 7,
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 6,
-        backgroundColor: on ? c.surface2 : hovered ? tint(c.foreground, 0.05) : "transparent",
-      })}
-    >
-      {children}
-    </Pressable>
-  );
-}
-
-// ---------------------------------------------------------------------------------------------
-// Screen
-// ---------------------------------------------------------------------------------------------
 
 export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void }) {
-  const { theme, layout, host } = props;
+  const { theme, layout, host, navigation } = props;
   const c = theme.colors;
   const compact = layout.compact;
   const [snapshot, setSnapshot] = useState<SpecsSnapshot | null>(null);
   const subscription = useSubscription(specsWatch, {}, setSnapshot);
-  const [project, setProject] = useState<string | null>(null);
-  const [filter, setFilter] = useState<Filter>(null);
-  const [query, setQuery] = useState("");
-  const [view, setView] = useState<"list" | "map">("list");
+  const [reviews, setReviews] = useState<Record<string, SpecReview>>({});
+  useSubscription(specReviewsWatch, {}, (event) => setReviews(event.reviews));
   const [selected, setSelected] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [mode, setMode] = useState<PageMode>("read");
+  const [showMap, setShowMap] = useState(false);
+  const [phoneTab, setPhoneTab] = useState<"spec" | "chat">("spec");
+  const [whoChoice, setWhoChoice] = useState<Record<string, ChatWho>>({});
 
-  const all = useMemo(() => snapshot?.projects.flatMap((entry) => entry.specs.map((spec) => ({ spec, project: entry }))) ?? [], [snapshot]);
-  const byKey = useMemo(() => new Map(all.map((item) => [item.spec.key, item])), [all]);
-  const inProject = all.filter((item) => project === null || item.project.id === project);
-  const counts = useMemo(() => {
-    const out: Record<SpecStatus | "problems", number> = { draft: 0, ready: 0, implementing: 0, review: 0, done: 0, superseded: 0, problems: 0 };
-    for (const item of inProject) {
-      out[item.spec.status] += 1;
-      if (item.spec.problems.length > 0) out.problems += 1;
-    }
-    return out;
-  }, [inProject]);
+  const projects = snapshot?.projects ?? [];
+  const byKey = useMemo(() => new Map<string, Item>(projects.flatMap((project) => project.specs.map((spec) => [spec.key, { spec, project }] as const))), [projects]);
+  const current = selected ? byKey.get(selected) ?? null : null;
+  const full = useDetail(current?.spec ?? null);
+  const defaultWho: ChatWho = current?.spec.agentId && (current.spec.status === "implementing" || current.spec.status === "review") ? "build" : "spec";
+  const who = (selected && whoChoice[selected]) || defaultWho;
+  const chat = useSpecChat(selected, who);
 
-  // Select the first in-progress spec on desk so the reader isn't empty.
+  // A desk opens on the spec that most needs you.
   useEffect(() => {
-    if (compact || selected || all.length === 0) return;
-    const first = all.find((item) => item.spec.status === "implementing") ?? all.find((item) => !isClosed(item.spec.status)) ?? all[0];
-    if (first) setSelected(first.spec.key);
-  }, [all, compact, selected]);
+    if (compact || selected || projects.length === 0) return;
+    const first = firstSpec(projects);
+    if (first) setSelected(first);
+  }, [projects, compact, selected]);
+  useEffect(() => {
+    setMode("read");
+    setPhoneTab("spec");
+  }, [selected]);
+  // The proposal went away (accepted, discarded or the file caught up): leave the diff.
+  useEffect(() => {
+    if (mode === "changes" && !chat?.proposal) setMode("read");
+  }, [mode, chat?.proposal]);
 
   if (!snapshot || !snapshot.ready) {
     return <ScreenState theme={theme} hostLabel={host.label} error={subscription.status === "error" ? subscription.error.message : snapshot?.error ?? null} />;
   }
 
-  const projects = snapshot.projects;
-  const visibleProjects = projects.filter((entry) => project === null || entry.id === project);
-  const current = selected ? byKey.get(selected) : undefined;
-  const pad = compact ? 10 : 18;
+  const select = (key: string) => {
+    setSelected(key);
+    setShowMap(false);
+  };
+  const openAgent = navigation ? (agentId: string) => navigation.openAgent({ agentId }) : null;
+  const anyFolder = projects.some((project) => project.folder);
+  const now = snapshot.generatedAt;
 
-  const toolbar = (
-    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4, paddingHorizontal: pad, paddingTop: compact ? 10 : 14, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: c.border }}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={compact ? { flexBasis: "100%", flexGrow: 0 } : { flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ gap: 4, alignItems: "center" }}>
-        <Chip theme={theme} on={project === null} onPress={() => setProject(null)} label="All projects">
-          <Text style={{ color: project === null ? c.foreground : c.foregroundMuted, fontSize: FONT.body, fontWeight: project === null ? "600" : "500" }}>All projects</Text>
-        </Chip>
-        {projects
-          .filter((entry) => entry.specs.length > 0 || entry.folder)
-          .map((entry) => (
-            <Chip key={entry.id} theme={theme} on={project === entry.id} onPress={() => setProject(project === entry.id ? null : entry.id)} label={`Project ${entry.name}`}>
-              <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: projectColor(entry.name) }} />
-              <Text style={{ color: project === entry.id ? c.foreground : c.foregroundMuted, fontSize: FONT.body, fontWeight: project === entry.id ? "600" : "500" }}>{entry.name}</Text>
-            </Chip>
-          ))}
-        <View style={{ width: 1, height: 18, backgroundColor: c.border, marginHorizontal: 6 }} />
-        {STATUS_ORDER.filter((status) => counts[status] > 0 || filter === status).map((status) => (
-          <Chip key={status} theme={theme} on={filter === status} onPress={() => setFilter(filter === status ? null : status)} label={`${SPEC_STATUS_LABEL[status]}: ${counts[status]}. Show only these`}>
-            <SpecGlyph theme={theme} status={status} size={14} />
-            <Text style={{ color: filter === status ? c.foreground : c.foregroundMuted, fontSize: FONT.body, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{counts[status]}</Text>
-          </Chip>
-        ))}
-        {counts.problems > 0 ? (
-          <Chip theme={theme} on={filter === "problems"} onPress={() => setFilter(filter === "problems" ? null : "problems")} label={`${counts.problems} specs to fix. Show only these`}>
-            <Warn theme={theme} size={14} />
-            <Text style={{ color: filter === "problems" ? c.foreground : c.foregroundMuted, fontSize: FONT.body, fontWeight: "600" }}>{counts.problems}</Text>
-          </Chip>
-        ) : null}
-      </ScrollView>
-      {compact ? null : <View style={{ flex: 1, minWidth: 8 }} />}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 30, minWidth: compact ? 0 : 200, flexBasis: compact ? 0 : "auto", flexShrink: 1, flexGrow: compact ? 1 : 0, borderWidth: 1, borderColor: c.border, borderRadius: 8, paddingHorizontal: 9 }}>
-        <LineIcon name="search" size={14} color={c.foregroundMuted} />
-        <RNTextInput
-          accessibilityLabel="Find a spec"
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Find a spec"
-          placeholderTextColor={c.foregroundMuted}
-          style={{ flex: 1, color: c.foreground, fontSize: FONT.body, paddingVertical: 0, outlineStyle: "none" } as never}
-        />
-      </View>
-      <Chip theme={theme} on={view === "list"} onPress={() => setView("list")} label="List">
-        <LineIcon name="list" size={15} color={view === "list" ? c.foreground : c.foregroundMuted} />
-      </Chip>
-      <Chip theme={theme} on={view === "map"} onPress={() => setView("map")} label="Map of what waits for what">
-        <LineIcon name="share-2" size={15} color={view === "map" ? c.foreground : c.foregroundMuted} />
-      </Chip>
-    </View>
-  );
-
-  const anyFolder = projects.some((entry) => entry.folder);
-  const empty = !anyFolder ? (
-    <View style={{ padding: 28, gap: 8, alignItems: "flex-start" }}>
-      <Text style={{ color: c.foreground, fontSize: FONT.title, fontWeight: "600" }}>No spec folders yet</Text>
-      <Text style={{ color: c.foregroundMuted, fontSize: FONT.body, maxWidth: 520 }}>
-        Mission Control reads docs/specs (or specs) in each project on {snapshot.hostLabel}. Add .md files there to see them here.
+  const empty = (
+    <View style={{ padding: 28, gap: 8 }}>
+      <Text style={{ color: c.foreground, fontSize: FONT.title, fontWeight: "600" }}>{anyFolder ? "Pick a spec" : "No spec folders yet"}</Text>
+      <Text style={{ color: c.foregroundMuted, fontSize: FONT.body, maxWidth: 520, lineHeight: 20 }}>
+        {anyFolder
+          ? "Specs that need you and specs being built are at the top of the list."
+          : `Mission Control reads docs/specs (or specs) in each project on ${snapshot.hostLabel}. Add .md files there to see them here.`}
       </Text>
     </View>
-  ) : null;
-
-  const list = (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: 6 }}>
-      {visibleProjects.map((entry) => {
-        const specs = entry.specs.filter((spec) => matches(spec, filter, query.trim()));
-        if (specs.length === 0) return null;
-        const groups = scopeGroups(specs);
-        return (
-          <View key={entry.id}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: pad, paddingTop: 12, paddingBottom: 6 }}>
-              <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: projectColor(entry.name) }} />
-              <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{entry.name}</Text>
-              <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontFamily: MONO, opacity: 0.8 }}>{entry.folder}</Text>
-              <Text style={{ marginLeft: "auto", color: c.foregroundMuted, fontSize: FONT.meta }}>{entry.specs.length}</Text>
-            </View>
-            {groups.map((group) => {
-              const groupKey = `${entry.id}:${group.scope ?? ""}`;
-              // Specs stay in number order. Only a module that is all finished folds away.
-              const allClosed = group.scope !== null && group.specs.every((spec) => isClosed(spec.status));
-              const searching = filter === "done" || filter === "superseded" || query.trim() !== "";
-              const show = !allClosed || searching || expanded.has(groupKey);
-              return (
-                <View key={groupKey}>
-                  {group.scope !== null ? <ScopeHeader theme={theme} scope={group.scope} specs={group.specs} pad={pad} /> : null}
-                  {show
-                    ? group.specs.map((spec) => (
-                        <Row key={spec.key} theme={theme} spec={spec} byKey={byKey} pad={pad} selected={selected === spec.key} onPress={() => setSelected(spec.key)} />
-                      ))
-                    : null}
-                  {allClosed && !searching ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityState={{ expanded: show }}
-                      onPress={() => setExpanded((prev) => { const next = new Set(prev); if (next.has(groupKey)) next.delete(groupKey); else next.add(groupKey); return next; })}
-                      style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: pad, height: 30 }}
-                    >
-                      <SpecGlyph theme={theme} status="done" size={13} />
-                      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{show ? "Hide finished" : `${group.specs.length} finished`}</Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              );
-            })}
-          </View>
-        );
-      })}
-    </ScrollView>
   );
 
-  if (view === "map") {
-    return (
-      <View style={{ flex: 1, backgroundColor: c.surface0 }}>
-        {toolbar}
-        {empty ?? (
-          <SpecMap
-            theme={theme}
-            projects={visibleProjects}
-            filter={filter}
-            query={query.trim()}
-            selected={selected}
-            onSelect={(key) => {
-              setSelected(key);
-              setView("list");
-            }}
-          />
-        )}
-      </View>
-    );
-  }
+  const nav = <SpecNav theme={theme} projects={projects} selected={selected} onSelect={select} now={now} onShowMap={() => setShowMap(true)} />;
+  const page =
+    current && full ? (
+      <SpecPage
+        theme={theme}
+        compact={compact}
+        item={{ spec: full, project: current.project }}
+        byKey={byKey}
+        now={now}
+        mode={mode}
+        onMode={setMode}
+        onSelect={select}
+        onBack={compact ? () => setSelected(null) : null}
+        chat={chat}
+        review={reviews[current.spec.key] ?? null}
+      />
+    ) : null;
+  const chatPanel =
+    current && full ? (
+      <SpecChatPanel
+        theme={theme}
+        spec={full}
+        chat={chat}
+        who={who}
+        onWho={(next) => setWhoChoice((prev) => ({ ...prev, [current.spec.key]: next }))}
+        openAgent={openAgent}
+        onReviewProposal={() => {
+          setMode("changes");
+          setPhoneTab("spec");
+        }}
+      />
+    ) : null;
 
   if (compact) {
+    if (showMap) {
+      return (
+        <View style={{ flex: 1, backgroundColor: c.surface0 }}>
+          <Pressable accessibilityRole="button" onPress={() => setShowMap(false)} style={{ padding: 12 }}>
+            <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>Back to specs</Text>
+          </Pressable>
+          <SpecMap theme={theme} projects={projects} selected={selected} onSelect={select} />
+        </View>
+      );
+    }
+    if (!current) return <View style={{ flex: 1, backgroundColor: c.surface0 }}>{anyFolder ? nav : empty}</View>;
     return (
       <View style={{ flex: 1, backgroundColor: c.surface0 }}>
-        {current ? (
-          <Reader theme={theme} compact item={current} byKey={byKey} now={snapshot.generatedAt} onSelect={setSelected} onBack={() => setSelected(null)} onShowBoard={props.onShowBoard} />
-        ) : (
-          <>
-            {toolbar}
-            {empty ?? list}
-          </>
-        )}
-      </View>
-    );
-  }
-
-  return (
-    <View style={{ flex: 1, backgroundColor: c.surface0 }}>
-      {toolbar}
-      {empty ?? (
-        <View style={{ flex: 1, flexDirection: "row" }}>
-          <View style={{ width: 400, borderRightWidth: 1, borderRightColor: c.border }}>{list}</View>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            {current ? (
-              <Reader theme={theme} compact={false} item={current} byKey={byKey} now={snapshot.generatedAt} onSelect={setSelected} onBack={null} onShowBoard={props.onShowBoard} />
-            ) : (
-              <View style={{ padding: 28 }}>
-                <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>Pick a spec.</Text>
-              </View>
-            )}
-          </View>
-        </View>
-      )}
-    </View>
-  );
-}
-
-function ScopeHeader({ theme, scope, specs, pad }: { theme: PluginTheme; scope: string; specs: SpecEntry[]; pad: number }) {
-  const c = theme.colors;
-  const closed = specs.filter((spec) => isClosed(spec.status)).length;
-  const total = specs.length;
-  return (
-    <View accessibilityRole="header" accessibilityLabel={`Module ${scope}, ${closed} of ${total} finished`} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: pad, paddingTop: 10, paddingBottom: 4 }}>
-      <Text style={{ color: c.foreground, fontSize: 11.5, fontFamily: MONO, fontWeight: "700" }}>{scope}xx</Text>
-      <View style={{ flex: 1, height: 4, borderRadius: 2, backgroundColor: c.surface2, overflow: "hidden", maxWidth: 160 }}>
-        <View style={{ width: `${total ? Math.round((closed / total) * 100) : 0}%`, height: 4, backgroundColor: c.statusSuccess }} />
-      </View>
-      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>
-        {closed}/{total}
-      </Text>
-    </View>
-  );
-}
-
-// ---------------------------------------------------------------------------------------------
-// List row
-// ---------------------------------------------------------------------------------------------
-
-type Item = { spec: SpecEntry; project: SpecProject };
-
-function Row({ theme, spec, byKey, pad, selected, onPress }: { theme: PluginTheme; spec: SpecEntry; byKey: Map<string, Item>; pad: number; selected: boolean; onPress: () => void }) {
-  const c = theme.colors;
-  const waitingOn = !isClosed(spec.status) ? spec.waitsFor.map((key) => byKey.get(key)?.spec).filter((other): other is SpecEntry => !!other && !isClosed(other.status)) : [];
-  let right: ReactNode = null;
-  if (spec.problems.length > 0) right = <Warn theme={theme} size={14} />;
-  else if (spec.stage) right = <StageGlyph theme={theme} stage={spec.stage} size={14} />;
-  else if (waitingOn.length > 0)
-    right = (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-        <LineIcon name="lock" size={11} color={c.foregroundMuted} />
-        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontFamily: MONO }}>{waitingOn.slice(0, 2).map((other) => other.num).join(", ")}{waitingOn.length > 2 ? ` +${waitingOn.length - 2}` : ""}</Text>
-      </View>
-    );
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected }}
-      accessibilityLabel={`${spec.id} ${spec.title}, ${SPEC_STATUS_LABEL[spec.status]}${spec.problems.length ? ", needs a fix" : ""}`}
-      onPress={onPress}
-      style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 10,
-        height: 40,
-        paddingHorizontal: pad,
-        backgroundColor: selected ? c.surface2 : hovered ? tint(c.foreground, 0.04) : "transparent",
-      })}
-    >
-      <SpecGlyph theme={theme} status={spec.status} />
-      <Text numberOfLines={1} style={{ minWidth: 26, color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600", fontFamily: MONO }}>{spec.num}</Text>
-      <Text numberOfLines={1} style={{ flex: 1, color: spec.status === "draft" || spec.status === "superseded" ? c.foregroundMuted : c.foreground, fontSize: FONT.row, fontWeight: "500", textDecorationLine: spec.status === "superseded" ? "line-through" : "none" }}>
-        {spec.title}
-      </Text>
-      {spec.stories.length > 1 ? <Dots theme={theme} spec={spec} /> : null}
-      {right}
-    </Pressable>
-  );
-}
-
-// ---------------------------------------------------------------------------------------------
-// Reader
-// ---------------------------------------------------------------------------------------------
-
-function Reader({
-  theme,
-  compact,
-  item,
-  byKey,
-  now,
-  onSelect,
-  onBack,
-  onShowBoard,
-}: {
-  theme: PluginTheme;
-  compact: boolean;
-  item: Item;
-  byKey: Map<string, Item>;
-  now: number;
-  onSelect: (key: string) => void;
-  onBack: (() => void) | null;
-  onShowBoard: () => void;
-}) {
-  const c = theme.colors;
-  const { spec, project } = item;
-  const setStatus = useRpc(specSetStatus);
-  const read = useRpc(specRead);
-  const save = useRpc(specSave);
-  const { busy, run } = useAction();
-  const toast = useToast();
-  const [editing, setEditing] = useState<{ text: string; editedAt: number } | null>(null);
-  useEffect(() => setEditing(null), [spec.key]);
-
-  async function startEdit() {
-    try {
-      const result = await read({ projectId: spec.projectId, path: spec.path });
-      if (!result.ok) toast.error(result.message);
-      else setEditing({ text: result.text, editedAt: result.editedAt });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-    }
-  }
-
-  const pad = compact ? 14 : 28;
-  const statuses = SPEC_STATUSES.map((key) => ({ key, label: SPEC_STATUS_LABEL[key] }));
-  // A queued task moved it on; the file still says something else.
-  const moved = spec.status !== spec.fileStatus;
-  const waits = spec.waitsFor.map((key) => byKey.get(key)?.spec).filter((other): other is SpecEntry => !!other);
-  const unblocks = spec.unblocks.map((key) => byKey.get(key)?.spec).filter((other): other is SpecEntry => !!other);
-
-  const header = (
-    <View style={{ paddingHorizontal: pad, paddingTop: compact ? 12 : 18, paddingBottom: 14, gap: 8, borderBottomWidth: 1, borderBottomColor: c.border }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        {onBack ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Back to specs" onPress={onBack} style={{ flexDirection: "row", alignItems: "center", gap: 2, marginLeft: -4 }}>
-            <LineIcon name="chevron-left" size={16} color={c.foregroundMuted} />
-            <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>Specs</Text>
-          </Pressable>
-        ) : null}
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <ProjectMark name={project.name} />
-          <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{project.name}</Text>
-        </View>
-        <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontFamily: MONO }} numberOfLines={1}>
-          {spec.path}
-        </Text>
-        <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>edited {ago(now, spec.editedAt)}</Text>
-      </View>
-      <Text style={{ color: c.foreground, fontSize: compact ? 19 : 22, fontWeight: "700", letterSpacing: -0.2 }}>
-        <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: compact ? 13 : 15, fontWeight: "600" }}>{spec.id} </Text>
-        {spec.title}
-      </Text>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 2 }}>
-        <View accessibilityRole="radiogroup" accessibilityLabel="Status, written to the spec file" style={{ flexDirection: "row", flexWrap: "wrap", borderWidth: 1, borderColor: c.border, borderRadius: 8, overflow: "hidden", height: 30 }}>
-          {statuses.map((entry, index) => {
-            const on = entry.key === spec.status;
-            const fixed = false;
-            return (
-              <Pressable
-                key={entry.key}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: on, disabled: fixed }}
-                accessibilityLabel={`Mark ${entry.label.toLowerCase()}`}
-                disabled={(on && !moved) || entry.key === spec.fileStatus || busy !== null}
-                onPress={() => void run(entry.key, () => setStatus({ projectId: spec.projectId, path: spec.path, status: entry.key }))}
-                style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 6,
-                  paddingHorizontal: 11,
-                  borderLeftWidth: index === 0 ? 0 : 1,
-                  borderLeftColor: c.border,
-                  backgroundColor: on ? c.surface2 : hovered && !fixed ? tint(c.foreground, 0.05) : "transparent",
-                })}
-              >
-                <SpecGlyph theme={theme} status={entry.key} size={13} />
-                <Text style={{ color: on ? c.foreground : c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{entry.label}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-        {moved ? (
-          <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>file says {SPEC_STATUS_LABEL[spec.fileStatus].toLowerCase()}</Text>
-        ) : null}
-        {spec.stage ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, height: 30 }}>
-            <StageGlyph theme={theme} stage={spec.stage} size={15} />
-            <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{SPEC_STAGE_LABEL[spec.stage]}</Text>
-            {spec.stageSince ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{formatElapsed(now - spec.stageSince)}</Text> : null}
-          </View>
-        ) : null}
-        <View style={{ flex: 1 }} />
-        {editing ? null : <Button theme={theme} icon="pencil" label="Edit" onPress={() => void startEdit()} accessibilityLabel={`Edit ${spec.path}`} />}
-        {spec.stage ? <Button theme={theme} icon="columns-3" label="Show on board" onPress={onShowBoard} /> : null}
-      </View>
-    </View>
-  );
-
-  if (editing) {
-    return (
-      <View style={{ flex: 1 }}>
-        {header}
-        <View style={{ flex: 1, padding: pad, gap: 10 }}>
-          <TextInput
-            accessibilityLabel={`Text of ${spec.path}`}
-            multiline
-            value={editing.text}
-            onChangeText={(text: string) => setEditing({ ...editing, text })}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={{ flex: 1, minHeight: 320, fontFamily: MONO, fontSize: 13, lineHeight: 20, color: c.foreground, borderWidth: 1, borderColor: c.border, borderRadius: 8, padding: 12, backgroundColor: c.surface1, textAlignVertical: "top" }}
-          />
-          <View style={{ flexDirection: "row", gap: 8, justifyContent: "flex-end", alignItems: "center" }}>
-            <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, marginRight: "auto" }}>Saves to the file. You commit it.</Text>
-            <Button theme={theme} label="Cancel" onPress={() => setEditing(null)} />
-            <Button
-              theme={theme}
-              primary
-              label="Save"
-              busy={busy === "save"}
-              onPress={() =>
-                void run("save", () => save({ projectId: spec.projectId, path: spec.path, text: editing.text, editedAt: editing.editedAt })).then((ok) => {
-                  if (ok) setEditing(null);
-                })
-              }
-            />
-          </View>
-        </View>
-      </View>
-    );
-  }
-
-  const body = (
-    <View style={{ flex: 1, minWidth: 0, gap: 6, maxWidth: 680 }}>
-      {spec.problems.length > 0 ? (
-        <View style={{ borderWidth: 1, borderColor: tint(c.statusWarning, 0.5), backgroundColor: tint(c.statusWarning, 0.08), borderRadius: 8, padding: 10, gap: 6, marginBottom: 8 }}>
-          {spec.problems.map((problem) => (
-            <View key={problem} style={{ flexDirection: "row", gap: 8, alignItems: "flex-start" }}>
-              <Warn theme={theme} size={14} />
-              <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.body }}>{problem}</Text>
-            </View>
+        <View accessibilityRole="tablist" style={{ flexDirection: "row", gap: 4, margin: 10, marginBottom: 0, padding: 3, borderRadius: 9, backgroundColor: c.surface2 }}>
+          {(["spec", "chat"] as const).map((tab) => (
+            <Pressable key={tab} accessibilityRole="tab" accessibilityState={{ selected: phoneTab === tab }} onPress={() => setPhoneTab(tab)} style={{ flex: 1, height: 30, borderRadius: 7, alignItems: "center", justifyContent: "center", backgroundColor: phoneTab === tab ? c.surface0 : "transparent" }}>
+              <Text style={{ color: phoneTab === tab ? c.foreground : c.foregroundMuted, fontSize: FONT.body, fontWeight: "600" }}>{tab === "spec" ? "Spec" : chat?.proposal ? "Chat (changes)" : "Chat"}</Text>
+            </Pressable>
           ))}
         </View>
-      ) : null}
-      {spec.goal ? (
-        <>
-          <Heading theme={theme}>Goal</Heading>
-          <Text style={{ color: c.foregroundMuted, fontSize: 14, lineHeight: 22 }}>{spec.goal}</Text>
-        </>
-      ) : null}
-      <Heading theme={theme}>{spec.stories.length > 0 ? `User stories · ${spec.stories.length}` : "User stories"}</Heading>
-      {spec.stories.length === 0 ? (
-        <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>None listed. One agent does the whole spec.</Text>
-      ) : (
-        spec.stories.map((story, index) => (
-          <View key={`${index}-${story}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 38, paddingHorizontal: 10, borderWidth: 1, borderColor: c.border, borderRadius: 8, backgroundColor: c.surface1 }}>
-            <SpecGlyph theme={theme} status={isClosed(spec.status) || spec.status === "draft" ? spec.status : "ready"} size={15} />
-            <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.row, fontWeight: "500" }} numberOfLines={2}>
-              {story}
-            </Text>
-            <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontFamily: MONO }}>{index + 1}</Text>
-          </View>
-        ))
-      )}
-      {spec.acceptance.length > 0 ? (
-        <>
-          <Heading theme={theme}>Acceptance</Heading>
-          {spec.acceptance.map((line, index) => (
-            <View key={`${index}-${line}`} style={{ flexDirection: "row", gap: 8, paddingLeft: 2 }}>
-              <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>•</Text>
-              <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 14, lineHeight: 21 }}>{line}</Text>
-            </View>
-          ))}
-        </>
-      ) : null}
-    </View>
-  );
-
-  const aside = (
-    <View style={{ width: compact ? undefined : 290, gap: 12 }}>
-      {spec.supersededBy && byKey.get(spec.supersededBy) ? (
-        <Box theme={theme} icon="arrow-right" title="Superseded by">
-          <LinkRow theme={theme} spec={(byKey.get(spec.supersededBy) as Item).spec} onPress={() => onSelect(spec.supersededBy as string)} />
-        </Box>
-      ) : null}
-      <Box theme={theme} icon="lock" title="Waits for">
-        {waits.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>Nothing</Text> : waits.map((other) => <LinkRow key={other.key} theme={theme} spec={other} onPress={() => onSelect(other.key)} />)}
-      </Box>
-      <Box theme={theme} icon="share-2" title="Unblocks">
-        {unblocks.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>Nothing</Text> : unblocks.map((other) => <LinkRow key={other.key} theme={theme} spec={other} onPress={() => onSelect(other.key)} />)}
-      </Box>
-      {spec.prs.length > 0 ? (
-        <Box theme={theme} icon="git-pull-request" title="Pull requests">
-          <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-            {spec.prs.map((pr) => (
-              <View key={pr.label} style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 6, height: 22, borderRadius: 5, backgroundColor: c.surface2 }}>
-                <LineIcon name={pr.merged ? "git-merge" : "git-pull-request"} size={12} color={pr.merged ? c.statusSuccess : c.accent} />
-                <Text style={{ color: c.foreground, fontSize: FONT.meta, fontFamily: MONO, fontWeight: "600" }}>{pr.label}</Text>
-              </View>
-            ))}
-          </View>
-        </Box>
-      ) : null}
-    </View>
-  );
-
-  return (
-    <View style={{ flex: 1 }}>
-      {header}
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: pad, gap: 24, flexDirection: compact ? "column" : "row", alignItems: "flex-start" }}>
-        {body}
-        {aside}
-      </ScrollView>
-    </View>
-  );
-}
-
-function Heading({ theme, children }: { theme: PluginTheme; children: ReactNode }) {
-  return (
-    <Text accessibilityRole="header" style={{ color: theme.colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "700", letterSpacing: 0.4, textTransform: "uppercase", marginTop: 14, marginBottom: 4 }}>
-      {children}
-    </Text>
-  );
-}
-
-function Box({ theme, icon, title, children }: { theme: PluginTheme; icon: "lock" | "share-2" | "git-pull-request" | "arrow-right"; title: string; children: ReactNode }) {
-  const c = theme.colors;
-  return (
-    <View style={{ borderWidth: 1, borderColor: c.border, borderRadius: 10, padding: 12, gap: 8, alignSelf: "stretch" }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <LineIcon name={icon} size={12} color={c.foregroundMuted} />
-        <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{title}</Text>
+        {phoneTab === "spec" ? page : chatPanel}
       </View>
-      {children}
+    );
+  }
+
+  // The review has its own side column; the chat stays one click away in the header.
+  const margin = mode === "review" || mode === "questions" || mode === "edit" ? null : chatPanel;
+  return (
+    <View style={{ flex: 1, flexDirection: "row", backgroundColor: c.surface0 }}>
+      <View style={{ width: 290, borderRightWidth: 1, borderRightColor: c.border, backgroundColor: c.surface1 }}>{nav}</View>
+      <View style={{ flex: 1, minWidth: 0 }}>{showMap ? <SpecMap theme={theme} projects={projects} selected={selected} onSelect={select} /> : page ?? empty}</View>
+      {margin && !showMap ? <View style={{ width: 330, borderLeftWidth: 1, borderLeftColor: c.border }}>{margin}</View> : null}
     </View>
-  );
-}
-
-function LinkRow({ theme, spec, onPress }: { theme: PluginTheme; spec: SpecEntry; onPress: () => void }) {
-  const c = theme.colors;
-  return (
-    <Pressable accessibilityRole="link" accessibilityLabel={`${spec.id} ${spec.title}, ${SPEC_STATUS_LABEL[spec.status]}`} onPress={onPress} style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 24 }}>
-      <SpecGlyph theme={theme} status={spec.status} size={14} />
-      <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontFamily: MONO, fontWeight: "600" }}>{spec.id}</Text>
-      <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.body }} numberOfLines={1}>
-        {spec.title}
-      </Text>
-      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{SPEC_STATUS_LABEL[spec.status].toLowerCase()}</Text>
-    </Pressable>
-  );
-}
-
-// ---------------------------------------------------------------------------------------------
-// Map
-// ---------------------------------------------------------------------------------------------
-
-function SpecMap({
-  theme,
-  projects,
-  filter,
-  query,
-  selected,
-  onSelect,
-}: {
-  theme: PluginTheme;
-  projects: SpecProject[];
-  filter: Filter;
-  query: string;
-  selected: string | null;
-  onSelect: (key: string) => void;
-}) {
-  const c = theme.colors;
-  const palette = specPalette(theme);
-  const problems = projects.flatMap((entry) => entry.specs.filter((spec) => spec.problems.length > 0).map((spec) => ({ spec, project: entry })));
-  return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 24 }}>
-      {projects
-        .filter((entry) => entry.specs.length > 0)
-        .map((entry) => {
-          const nodes = entry.specs.map((spec) => ({ key: spec.key, waitsFor: spec.waitsFor }));
-          const { places, width, height } = layoutMap(nodes);
-          const done = new Set(entry.specs.filter((spec) => isClosed(spec.status)).map((spec) => spec.key));
-          const svg = mapEdgesSvg(palette, nodes, places, width, height, done);
-          const at = new Map(places.map((place) => [place.key, place]));
-          return (
-            <View key={entry.id} style={{ flexDirection: "row", alignItems: "center", gap: 16, paddingVertical: 22, borderBottomWidth: 1, borderBottomColor: c.border }}>
-              <View style={{ width: 110, flexDirection: "row", alignItems: "center", gap: 7 }}>
-                <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: projectColor(entry.name) }} />
-                <Text style={{ color: c.foreground, fontSize: FONT.body, fontWeight: "600" }} numberOfLines={1}>
-                  {entry.name}
-                </Text>
-              </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }}>
-                <View style={{ width, height }}>
-                  <SvgBox svg={svg} width={width} height={height} color={c.foreground} />
-                  {entry.specs.map((spec) => {
-                    const place = at.get(spec.key);
-                    if (!place) return null;
-                    const dim = !matches(spec, filter, query);
-                    const on = selected === spec.key;
-                    return (
-                      <Pressable
-                        key={spec.key}
-                        accessibilityRole="button"
-                        accessibilityLabel={`${spec.num} ${spec.title}, ${SPEC_STATUS_LABEL[spec.status]}. Open`}
-                        onPress={() => onSelect(spec.key)}
-                        style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({
-                          position: "absolute",
-                          left: place.x,
-                          top: place.y,
-                          width: MAP_NODE.W,
-                          height: MAP_NODE.H,
-                          borderRadius: 9,
-                          borderWidth: on ? 2 : 1,
-                          borderStyle: spec.status === "draft" ? "dashed" : "solid",
-                          borderColor: on ? c.foreground : hovered ? c.foregroundMuted : c.border,
-                          backgroundColor: spec.status === "draft" ? "transparent" : c.surface1,
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 8,
-                          paddingHorizontal: 11,
-                          opacity: dim ? 0.3 : 1,
-                        })}
-                      >
-                        <SpecGlyph theme={theme} status={spec.status} size={15} />
-                        <Text style={{ color: c.foregroundMuted, fontSize: 11, fontFamily: MONO, fontWeight: "600" }}>{spec.num}</Text>
-                        <Text style={{ flex: 1, color: spec.status === "draft" ? c.foregroundMuted : c.foreground, fontSize: FONT.body, fontWeight: "600" }} numberOfLines={1}>
-                          {spec.title}
-                        </Text>
-                        {spec.problems.length > 0 ? <Warn theme={theme} size={13} /> : null}
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </ScrollView>
-            </View>
-          );
-        })}
-      {problems.map(({ spec, project }) => (
-        <Pressable key={spec.key} accessibilityRole="button" onPress={() => onSelect(spec.key)} style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 12 }}>
-          <Warn theme={theme} size={14} />
-          <Text style={{ color: c.foreground, fontSize: FONT.body, fontWeight: "600" }}>
-            {spec.id} {spec.title}
-          </Text>
-          <Text style={{ color: c.foregroundMuted, fontSize: FONT.body, flexShrink: 1 }} numberOfLines={1}>
-            {project.name} · {spec.problems[0]}
-          </Text>
-        </Pressable>
-      ))}
-    </ScrollView>
   );
 }

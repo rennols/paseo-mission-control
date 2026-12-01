@@ -1,0 +1,90 @@
+/**
+ * What the Specs navigator lists, worked out from the slim specs snapshot. Pure functions, unit
+ * tested in test/spec-nav-model.test.ts. Scales to 1,000 specs: only an open project's modules and
+ * an open module's specs are drawn.
+ */
+import { isClosed, type SpecEntry, type SpecProject, type SpecStatus } from "../shared/specs";
+
+export interface NavItem {
+  spec: SpecEntry;
+  project: SpecProject;
+}
+
+const WORKING_STAGES = new Set(["running", "review", "pr", "queued"]);
+
+/** Waiting on you: the task building it is held (failed checks, a question, or stuck). */
+export function needsYou(projects: readonly SpecProject[]): NavItem[] {
+  const out: NavItem[] = [];
+  for (const project of projects) for (const spec of project.specs) if (spec.stage === "needs") out.push({ spec, project });
+  return out.sort((a, b) => (a.spec.stageSince ?? 0) - (b.spec.stageSince ?? 0));
+}
+
+/** Being built: queued, running, in review or in a PR. Running first, then by how long. */
+export function working(projects: readonly SpecProject[]): NavItem[] {
+  const rank = (spec: SpecEntry) => (spec.stage === "running" ? 0 : spec.stage === "review" || spec.stage === "pr" ? 1 : 2);
+  const out: NavItem[] = [];
+  for (const project of projects) for (const spec of project.specs) if (spec.stage && WORKING_STAGES.has(spec.stage)) out.push({ spec, project });
+  return out.sort((a, b) => rank(a.spec) - rank(b.spec) || (a.spec.stageSince ?? 0) - (b.spec.stageSince ?? 0));
+}
+
+export type StatusCounts = Record<SpecStatus, number>;
+
+export function counts(specs: readonly SpecEntry[]): StatusCounts {
+  const out: StatusCounts = { draft: 0, ready: 0, implementing: 0, review: 0, done: 0, superseded: 0 };
+  for (const spec of specs) out[spec.status] += 1;
+  return out;
+}
+
+export interface Module {
+  /** "12" for SPEC-12NN files; null for specs without a module. */
+  scope: string | null;
+  specs: SpecEntry[];
+  closed: number;
+  finished: boolean;
+  /** Something in it waits on you or has a problem. */
+  attention: boolean;
+}
+
+export function modules(specs: readonly SpecEntry[]): Module[] {
+  const groups = new Map<string | null, SpecEntry[]>();
+  for (const spec of specs) {
+    const list = groups.get(spec.scope) ?? [];
+    list.push(spec);
+    groups.set(spec.scope, list);
+  }
+  return [...groups.entries()].map(([scope, list]) => {
+    const closed = list.filter((spec) => isClosed(spec.status)).length;
+    return {
+      scope,
+      specs: list,
+      closed,
+      finished: scope !== null && closed === list.length,
+      attention: list.some((spec) => spec.stage === "needs" || spec.problems.length > 0),
+    };
+  });
+}
+
+/** Up to `limit` specs whose id, title or file matches every word of the query. */
+export function search(projects: readonly SpecProject[], query: string, limit = 50): NavItem[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const out: NavItem[] = [];
+  for (const project of projects) {
+    for (const spec of project.specs) {
+      const hay = `${spec.id} ${spec.num} ${spec.title} ${spec.file} ${project.name}`.toLowerCase();
+      if (words.every((word) => hay.includes(word))) out.push({ spec, project });
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
+}
+
+/** The spec to show first on a desk: one waiting on you, else one being built, else the first open one. */
+export function firstSpec(projects: readonly SpecProject[]): string | null {
+  const needs = needsYou(projects)[0];
+  if (needs) return needs.spec.key;
+  const busy = working(projects)[0];
+  if (busy) return busy.spec.key;
+  for (const project of projects) for (const spec of project.specs) if (!isClosed(spec.status)) return spec.key;
+  return projects.find((project) => project.specs.length > 0)?.specs[0]?.key ?? null;
+}

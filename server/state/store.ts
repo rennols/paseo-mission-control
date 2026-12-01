@@ -13,6 +13,7 @@ import { z } from "zod";
 import { TurnSummarySchema } from "../../shared/chat";
 import { NeedsItemSchema } from "../../shared/live";
 import { InboxItemSchema, PlanSchema, QueueTaskSchema, TrackedPrSchema } from "../../shared/queue";
+import { SpecReviewSchema } from "../../shared/specs";
 import type { PluginLogger } from "../log";
 
 const FEATURE = "state";
@@ -56,6 +57,12 @@ export const StateSchema = z.object({
       dismissed: z.record(z.string(), z.string()).default({}),
     })
     .default({ agents: {}, shown: {}, dismissed: {} }),
+  /** Specs tab: each spec's own agent, by spec key (`<projectId>:<path>`). */
+  specAgents: z.record(z.string(), z.string()).default({}),
+  /** Specs tab: your manual review of each spec, by spec key. */
+  specReviews: z.record(z.string(), SpecReviewSchema).default({}),
+  /** Specs tab: the last proposal you discarded per spec, so it stays hidden. */
+  discardedProposals: z.record(z.string(), z.string()).default({}),
   /** Local counters for the success metrics (PRD: Success metrics). */
   metrics: z
     .object({
