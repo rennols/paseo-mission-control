@@ -9,7 +9,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ScrollView as NativeScrollView } from "react-native";
 import { Pressable, Text, View } from "react-native";
 import {
   SPEC_ASKS,
@@ -32,6 +33,7 @@ import {
 } from "../shared/specs";
 import { FONT, LineIcon, MONO, formatElapsed, tint } from "./parts";
 import { MarkdownBlock, ProjectDot, SpecGlyph, StageGlyph, StoryText, TextButton, Warn, ago, extraFor, useAction } from "./spec-parts";
+import { coverage, currentSection, outline, type CoverageRow, type OutlineItem } from "./spec-outline";
 import { SpecQuestions } from "./spec-questions";
 import { SpecReviewPage } from "./spec-review";
 
@@ -44,6 +46,92 @@ type Item = { spec: SpecEntry; project: SpecProject };
 
 /** The reading measure: about 75 characters at 15 px. */
 const READ_WIDTH = 700;
+/** With the rail beside it the column may run a little wider; prose stays near 85 characters. */
+const WIDE_READ_WIDTH = 780;
+/** Pane width (the spec page, without the navigator or chat) from which the rail shows. */
+const RAIL_MIN_PANE = 1000;
+const RAIL_WIDTH = 272;
+
+/** One coverage row: a square per id, filled when it joins up, hollow with a warning edge when not. */
+function CoverageLine({ theme, row, onPress }: { theme: PluginTheme; row: CoverageRow; onPress: () => void }) {
+  const c = theme.colors;
+  const ok = row.cells.filter((cell) => cell.ok).length;
+  const all = ok === row.cells.length;
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`${row.label}: ${ok} of ${row.cells.length}. ${row.cells.filter((cell) => !cell.ok).map((cell) => cell.why).join(". ")}`} onPress={onPress} style={{ gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        {all ? <LineIcon name="check" size={12} color={c.statusSuccess} /> : <LineIcon name="circle" size={11} color={c.statusWarning} />}
+        <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.meta }}>{row.label}</Text>
+        <Text style={{ color: all ? c.foregroundMuted : c.statusWarning, fontSize: FONT.meta, fontVariant: ["tabular-nums"], fontWeight: all ? "400" : "600" }}>
+          {ok}/{row.cells.length}
+        </Text>
+      </View>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 3, paddingLeft: 18 }}>
+        {row.cells.map((cell) => (
+          <View key={cell.id} {...({ title: cell.why } as object)} style={{ width: 11, height: 11, borderRadius: 3, backgroundColor: cell.ok ? tint(c.statusSuccess, 0.75) : "transparent", borderWidth: cell.ok ? 0 : 1.5, borderColor: c.statusWarning }} />
+        ))}
+      </View>
+    </Pressable>
+  );
+}
+
+/** Beside the spec on a wide pane: where you are in it, and what still doesn't join up. */
+function SpecRail({ theme, items, current, rows, open, hints, onJump, onResolve, onReview }: { theme: PluginTheme; items: OutlineItem[]; current: string | null; rows: CoverageRow[]; open: number; hints: number; onJump: (key: string) => void; onResolve: () => void; onReview: () => void }) {
+  const c = theme.colors;
+  const label = { color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600" as const, marginBottom: 4 };
+  return (
+    <ScrollView style={{ width: RAIL_WIDTH, flexGrow: 0, borderLeftWidth: 1, borderLeftColor: c.border }} contentContainerStyle={{ padding: 20, gap: 26 }}>
+      <View accessibilityRole="list" style={{ gap: 1 }}>
+        <Text style={label}>On this page</Text>
+        {items.map((item) => {
+          const on = item.key === current;
+          return (
+            <Pressable
+              key={item.key}
+              accessibilityRole="link"
+              accessibilityState={{ selected: on }}
+              accessibilityLabel={`${item.title}${item.count ? `, ${item.count}` : ""}`}
+              onPress={() => onJump(item.key)}
+              style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 28, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: on ? c.foreground : c.border, backgroundColor: hovered ? tint(c.foreground, 0.04) : "transparent" })}
+            >
+              <Text numberOfLines={1} style={{ flex: 1, color: on ? c.foreground : c.foregroundMuted, fontSize: FONT.body, fontWeight: on ? "600" : "400" }}>
+                {item.title}
+              </Text>
+              {item.count ? <Text style={{ color: item.key === "questions" ? c.statusWarning : c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{item.count}</Text> : null}
+            </Pressable>
+          );
+        })}
+      </View>
+      {rows.length > 0 ? (
+        <View style={{ gap: 14 }}>
+          <Text style={label}>Joins up</Text>
+          {rows.map((row) => (
+            <CoverageLine key={row.key} theme={theme} row={row} onPress={() => onJump(row.key)} />
+          ))}
+        </View>
+      ) : null}
+      {open > 0 || hints > 0 ? (
+        <View style={{ gap: 8 }}>
+          <Text style={label}>Before approval</Text>
+          {open > 0 ? (
+            <Pressable accessibilityRole="button" onPress={onResolve} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 8, padding: 10, borderRadius: 9, borderWidth: 1, borderColor: tint(c.statusWarning, 0.45), backgroundColor: hovered ? tint(c.statusWarning, 0.12) : tint(c.statusWarning, 0.06) })}>
+              <LineIcon name="message-square" size={14} color={c.statusWarning} />
+              <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.body }}>{open === 1 ? "1 open question" : `${open} open questions`}</Text>
+              <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>Resolve</Text>
+            </Pressable>
+          ) : null}
+          {hints > 0 ? (
+            <Pressable accessibilityRole="button" onPress={onReview} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 8, padding: 10, borderRadius: 9, borderWidth: 1, borderColor: c.border, backgroundColor: hovered ? tint(c.foreground, 0.04) : "transparent" })}>
+              <LineIcon name="search" size={14} color={c.foregroundMuted} />
+              <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.body }}>{hints === 1 ? "1 thing to look at" : `${hints} things to look at`}</Text>
+              <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>Review</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+    </ScrollView>
+  );
+}
 
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
@@ -54,10 +142,10 @@ function prose(c: PluginTheme["colors"]) {
 }
 
 /** A section of the spec: a hairline, a heading and its content, with room around it. */
-function Section({ theme, title, count, note, right, first = false, children }: { theme: PluginTheme; title: string; count?: number; note?: string; right?: ReactNode; first?: boolean; children: ReactNode }) {
+function Section({ theme, title, count, note, right, first = false, onY, children }: { theme: PluginTheme; title: string; count?: number; note?: string; right?: ReactNode; first?: boolean; onY?: (y: number) => void; children: ReactNode }) {
   const c = theme.colors;
   return (
-    <View style={{ marginTop: first ? 28 : 36, paddingTop: first ? 0 : 22, borderTopWidth: first ? 0 : 1, borderTopColor: c.border, gap: 12 }}>
+    <View onLayout={onY ? (event) => onY(event.nativeEvent.layout.y) : undefined} style={{ marginTop: first ? 28 : 36, paddingTop: first ? 0 : 22, borderTopWidth: first ? 0 : 1, borderTopColor: c.border, gap: 12 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <Text accessibilityRole="header" style={{ color: c.foreground, fontSize: 18, fontWeight: "650" as never, letterSpacing: -0.2 }}>
           {title}
@@ -189,6 +277,16 @@ export function SpecPage({
   const discard = useRpc(specProposalDiscard);
   const { busy, run } = useAction();
   const [menu, setMenu] = useState<"refactor" | "status" | null>(null);
+  // The reading view's side rail: where each section starts, how far you've scrolled, how wide the pane is.
+  const scroller = useRef<NativeScrollView | null>(null);
+  const positions = useRef<Record<string, number>>({});
+  const [scrollY, setScrollY] = useState(0);
+  const [paneWidth, setPaneWidth] = useState(0);
+  useEffect(() => {
+    positions.current = {};
+    setScrollY(0);
+    scroller.current?.scrollTo({ y: 0, animated: false });
+  }, [spec.key]);
   const [editing, setEditing] = useState<{ text: string; editedAt: number } | null>(null);
   useEffect(() => {
     setMenu(null);
@@ -375,9 +473,22 @@ export function SpecPage({
       spec.acceptance.length > 0 ? plural(spec.acceptance.length, "criterion", "criteria") : null,
       spec.questions.length > 0 ? plural(spec.questions.length, "open question", "open questions") : null,
     ].filter(Boolean) as string[];
-    body = (
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: pad, paddingBottom: 64 }}>
-        <View style={{ maxWidth: READ_WIDTH, width: "100%" }}>
+    const mark = (key: string) => (y: number) => {
+      positions.current[key] = y;
+    };
+    const items = outline(spec, { scope: scope?.title ?? null, data: data?.title ?? null, risks: risks?.title ?? null });
+    const jump = (key: string) => scroller.current?.scrollTo({ y: Math.max(0, (positions.current[key] ?? 0) - 12), animated: true });
+    // Wide panes get a rail beside the spec; the column stays a readable width and sits centred.
+    const rail = !compact && paneWidth >= RAIL_MIN_PANE;
+    const reading = (
+      <ScrollView
+        ref={scroller}
+        style={{ flex: 1 }}
+        scrollEventThrottle={64}
+        onScroll={(event) => setScrollY(event.nativeEvent.contentOffset.y)}
+        contentContainerStyle={{ paddingHorizontal: pad, paddingBottom: 64, alignItems: rail ? "center" : "stretch" }}
+      >
+        <View style={{ maxWidth: rail ? WIDE_READ_WIDTH : READ_WIDTH, width: "100%" }}>
           {/* One quiet line about the spec; the spec itself starts right below. */}
           <View style={{ flexDirection: "row", gap: 12, flexWrap: "wrap", alignItems: "center", zIndex: 5 }}>
             <View style={{ zIndex: 6 }}>
@@ -452,7 +563,7 @@ export function SpecPage({
             </View>
           ) : null}
 
-          <Section theme={theme} title={spec.template ? "Problem and outcome" : "Goal"} first>
+          <Section theme={theme} onY={mark("goal")} title={spec.template ? "Problem and outcome" : "Goal"} first>
             {spec.goal ? (
               spec.goal.split(/\n\n+/).map((para, index) => (
                 <Text key={index} style={[prose(c), index === 0 ? { fontSize: compact ? 16 : 17, lineHeight: compact ? 26 : 28 } : null]}>
@@ -465,12 +576,12 @@ export function SpecPage({
           </Section>
 
           {scope ? (
-            <Section theme={theme} title={scope.title}>
+            <Section theme={theme} onY={mark("scope")} title={scope.title}>
               <MarkdownBlock theme={theme} lines={scope.lines} compact={compact} />
             </Section>
           ) : null}
 
-          <Section theme={theme} title="User stories" count={spec.stories.length}>
+          <Section theme={theme} onY={mark("stories")} title="User stories" count={spec.stories.length}>
             {spec.stories.length === 0 ? <Text style={[prose(c), { color: c.foregroundMuted }]}>None listed. One agent does the whole spec.</Text> : null}
             {spec.stories.map((story, index) => {
               const body = spec.storyBodies[index] ?? null;
@@ -484,7 +595,7 @@ export function SpecPage({
           </Section>
 
           {spec.requirements.length > 0 ? (
-            <Section theme={theme} title="Functional requirements" count={spec.requirements.length}>
+            <Section theme={theme} onY={mark("requirements")} title="Functional requirements" count={spec.requirements.length}>
               {spec.requirements.map((fr, index) => (
                 <Gutter key={fr.id + index} theme={theme} id={fr.id} compact={compact}>
                   <Text style={{ color: c.foreground, fontSize: 15, fontWeight: "600", lineHeight: 24 }}>{fr.title}</Text>
@@ -496,13 +607,13 @@ export function SpecPage({
           ) : null}
 
           {data ? (
-            <Section theme={theme} title={data.title}>
+            <Section theme={theme} onY={mark("data")} title={data.title}>
               <MarkdownBlock theme={theme} lines={data.lines} compact={compact} />
             </Section>
           ) : null}
 
           {spec.surfaces.length > 0 ? (
-            <Section theme={theme} title="UI design" count={spec.surfaces.length} note={`${spec.surfaces.filter((ui) => ui.mockup).length} drawn`}>
+            <Section theme={theme} onY={mark("ui")} title="UI design" count={spec.surfaces.length} note={`${spec.surfaces.filter((ui) => ui.mockup).length} drawn`}>
               {spec.surfaces.map((ui, index) => (
                 <Gutter key={ui.id + index} theme={theme} id={ui.id} compact={compact}>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -515,7 +626,7 @@ export function SpecPage({
             </Section>
           ) : null}
 
-          <Section theme={theme} title="Acceptance criteria" count={spec.acceptance.length}>
+          <Section theme={theme} onY={mark("acceptance")} title="Acceptance criteria" count={spec.acceptance.length}>
             {spec.acceptance.length === 0 ? <Text style={[prose(c), { color: c.foregroundMuted }]}>None yet.</Text> : null}
             {spec.acceptance.map((line, index) => {
               const id = spec.acceptIds[index];
@@ -538,13 +649,13 @@ export function SpecPage({
           </Section>
 
           {risks ? (
-            <Section theme={theme} title={risks.title}>
+            <Section theme={theme} onY={mark("risks")} title={risks.title}>
               <MarkdownBlock theme={theme} lines={risks.lines} compact={compact} />
             </Section>
           ) : null}
 
           {spec.questions.length > 0 ? (
-            <Section theme={theme} title={spec.template ? "Open questions and dependencies" : "Open questions"} count={spec.questions.length} right={<TextButton theme={theme} label={`Resolve ${spec.questions.length}`} onPress={() => onMode("questions")} />}>
+            <Section theme={theme} onY={mark("questions")} title={spec.template ? "Open questions and dependencies" : "Open questions"} count={spec.questions.length} right={<TextButton theme={theme} label={`Resolve ${spec.questions.length}`} onPress={() => onMode("questions")} />}>
               {spec.questions.map((question) => (
                 <Gutter key={question.id} theme={theme} id={spec.template && question.id.length <= 6 ? question.id : null} icon={question.dependency ? "lock" : "message-square"} warn compact={compact}>
                   <Text style={prose(c)}>{question.text}</Text>
@@ -555,7 +666,7 @@ export function SpecPage({
           ) : null}
 
           {spec.decisions.length > 0 ? (
-            <Section theme={theme} title={spec.template ? "Resolved" : "Decisions"} count={spec.decisions.length}>
+            <Section theme={theme} onY={mark("decisions")} title={spec.template ? "Resolved" : "Decisions"} count={spec.decisions.length}>
               {spec.decisions.map((decision, index) => (
                 <Gutter key={`${index}-${decision}`} theme={theme} id={null} icon="check" done compact={compact}>
                   <Text style={[prose(c), { color: c.foregroundMuted }]}>{decision}</Text>
@@ -564,7 +675,7 @@ export function SpecPage({
             </Section>
           ) : null}
 
-          <Section theme={theme} title="Order">
+          <Section theme={theme} onY={mark("order")} title="Order">
             {spec.supersededBy ? (
               <>
                 <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>Superseded by</Text>
@@ -576,7 +687,7 @@ export function SpecPage({
             <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, marginTop: 10 }}>Unblocks</Text>
             {unblocks.length === 0 ? <Text style={{ color: c.foreground, fontSize: FONT.body }}>Nothing</Text> : unblocks.map((other, index) => <LinkRow key={other?.spec.key ?? index} theme={theme} item={other} onPress={() => other && onSelect(other.spec.key)} />)}
           </Section>
-          {hintCount > 0 && !isClosed(spec.status) ? (
+          {!rail && hintCount > 0 && !isClosed(spec.status) ? (
             <Pressable accessibilityRole="button" onPress={() => onMode("review")} style={{ flexDirection: "row", gap: 8, alignItems: "center", marginTop: 28 }}>
               <LineIcon name="search" size={13} color={c.statusWarning} />
               <Text style={{ color: c.statusWarning, fontSize: FONT.body }}>{hintCount === 1 ? "1 thing to look at" : `${hintCount} things to look at`} in Review spec</Text>
@@ -585,6 +696,24 @@ export function SpecPage({
           ) : null}
         </View>
       </ScrollView>
+    );
+    body = (
+      <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }} onLayout={(event) => setPaneWidth(event.nativeEvent.layout.width)}>
+        {reading}
+        {rail ? (
+          <SpecRail
+            theme={theme}
+            items={items}
+            current={currentSection(positions.current, items.map((item) => item.key), scrollY)}
+            rows={coverage(spec)}
+            open={spec.questions.length}
+            hints={isClosed(spec.status) ? 0 : spec.hints.length}
+            onJump={jump}
+            onResolve={() => onMode("questions")}
+            onReview={() => onMode("review")}
+          />
+        ) : null}
+      </View>
     );
   }
   return (
