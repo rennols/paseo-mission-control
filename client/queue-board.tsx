@@ -91,7 +91,7 @@ function useAction() {
  * Draws an SVG of any shape. Icon draws a square, fitting the SVG in its middle, so a wide drawing
  * gets a square as big as its long side, centred in a box of the drawing's size that crops the rest.
  */
-function SvgBox({ svg, width, height, color }: { svg: string; width: number; height: number; color: string }) {
+export function SvgBox({ svg, width, height, color }: { svg: string; width: number; height: number; color: string }) {
   const side = Math.max(width, height);
   return (
     <View style={{ width, height, overflow: "hidden" }} pointerEvents="none">
@@ -119,7 +119,7 @@ function Strip({ theme, palette, statuses }: { theme: PluginTheme; palette: ArtP
   return <SvgBox svg={strip.svg} width={strip.width} height={strip.height} color={theme.colors.foreground} />;
 }
 
-function Avatar({ theme, name, size = 26 }: { theme: PluginTheme; name: string; size?: number }) {
+export function Avatar({ theme, name, size = 26 }: { theme: PluginTheme; name: string; size?: number }) {
   return (
     <View
       style={{
@@ -200,7 +200,7 @@ function Legend({ theme, palette }: { theme: PluginTheme; palette: ArtPalette })
   );
 }
 
-function Caps({ theme, children }: { theme: PluginTheme; children: ReactNode }) {
+export function Caps({ theme, children }: { theme: PluginTheme; children: ReactNode }) {
   return <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700", letterSpacing: 0.6 }}>{children}</Text>;
 }
 

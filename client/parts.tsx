@@ -4,10 +4,11 @@
  * and every status carries a text label (never colour alone).
  */
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Loading } from "@getpaseo/plugin/client/ui";
+import { Icon, Loading } from "@getpaseo/plugin/client/ui";
 import { useMemo, type ReactNode } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { STATUS_LABEL, type AgentStatus } from "../shared/live";
+import { lineIconSvg, type LineIconName } from "./line-icons";
 import { tint } from "./ui-format";
 
 export { tint };
@@ -128,6 +129,7 @@ export function Button({
   busy = false,
   disabled = false,
   accessibilityLabel,
+  icon,
 }: {
   theme: PluginTheme;
   label: string;
@@ -137,6 +139,8 @@ export function Button({
   busy?: boolean;
   disabled?: boolean;
   accessibilityLabel?: string;
+  /** A line icon drawn before the label. */
+  icon?: LineIconName;
 }) {
   const styles = useMemo(
     () => ({
@@ -171,9 +175,19 @@ export function Button({
       onPress={onPress}
       style={styles.button}
     >
-      {busy ? <ActivityIndicator size="small" color={styles.text.color} /> : null}
-      <Text style={styles.text}>{label}</Text>
+      {busy ? <ActivityIndicator size="small" color={styles.text.color} /> : icon ? <LineIcon name={icon} size={15} color={styles.text.color} /> : null}
+      {label ? <Text style={styles.text}>{label}</Text> : null}
     </Pressable>
+  );
+}
+
+/** A small line icon (see ./line-icons.ts), drawn as inline SVG. */
+export function LineIcon({ name, size, color }: { name: LineIconName; size: number; color: string }) {
+  const svg = useMemo(() => lineIconSvg(name, color), [name, color]);
+  return (
+    <View style={{ width: size, height: size }} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no">
+      <Icon icon={{ svg }} size={size} color={color} />
+    </View>
   );
 }
 

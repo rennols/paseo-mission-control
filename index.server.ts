@@ -6,6 +6,7 @@ import {
   addPlan,
   addTask,
   commitAndOpenPr,
+  inboxFileDiff,
   inboxWatch,
   moveTaskUp,
   previewPlan,
@@ -282,6 +283,7 @@ export default function contribute(server: PluginServerContext) {
     paseo.capture(api);
     return inbox.sendBack(api, input);
   });
+  paseo.handle(inboxFileDiff, async (input) => inbox.fileDiff(input));
 
   return async () => {
     queue.stop();

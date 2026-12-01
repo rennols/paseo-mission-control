@@ -22,7 +22,7 @@ import type { PaseoAdapter } from "../paseo/adapter";
 import type { StateStore } from "../state/store";
 import { trailingQuestion } from "../watchdog/turn";
 import { commitPushAndOpenPr } from "./publish";
-import { hasChanges, readReview, type ReviewState } from "./review-git";
+import { hasChanges, readFileDiff, readReview, type ReviewState } from "./review-git";
 
 const FEATURE = "inbox";
 const KEEP_RESOLVED_MS = 24 * 60 * 60_000;
@@ -40,6 +40,7 @@ export interface Inbox {
   recheck(): Promise<void>;
   openPr(input: { itemId: string; title: string }): Promise<{ ok: boolean; message: string; prUrl: string | null }>;
   sendBack(paseo: PaseoApi, input: { itemId: string; note: string }): Promise<ActionResult>;
+  fileDiff(input: { itemId: string; path: string }): Promise<{ ok: boolean; message: string; diff: string; truncated: boolean }>;
   onChange(listener: () => void): () => void;
   stop(): void;
 }
@@ -127,6 +128,7 @@ export function createInbox(
       title: entry?.title ?? "Agent",
       provider: entry?.provider ?? "agent",
       workspaceName: entry?.workspaceName ?? entry?.projectName ?? (cwd.split(/[\\/]/).filter(Boolean).pop() || "Workspace"),
+      projectName: entry?.projectName ?? null,
       branch: null,
       baseBranch: null,
       cwd,
@@ -134,6 +136,7 @@ export function createInbox(
       taskId: task?.id ?? null,
       summary: null,
       failedChecks: [],
+      checks: [],
       files: [],
       linesAdded: 0,
       linesRemoved: 0,
@@ -149,6 +152,7 @@ export function createInbox(
     if (existing) {
       existing.finishedAt = now();
       if (entry?.title) existing.title = entry.title;
+      if (entry?.projectName) existing.projectName = entry.projectName;
     } else {
       // An older resolved item for the same agent is replaced by the new one.
       store.state.inbox = items().filter((candidate) => candidate.id !== agentId);
@@ -174,9 +178,9 @@ export function createInbox(
   ];
 
   /** Failed checks from the agent's latest turn summary (written by the summary card, server/chat). */
-  function failedChecks(agentId: string): string[] {
+  function latestChecks(agentId: string): InboxItem["checks"] {
     const latest = [...(store.state.summaries ?? [])].reverse().find((summary) => summary.agentId === agentId);
-    return (latest?.checks ?? []).filter((check) => !check.passed).map((check) => (check.line ? `${check.command}: ${check.line}` : check.command));
+    return (latest?.checks ?? []).map((check) => ({ command: check.command, passed: check.passed, line: check.line }));
   }
 
   function prune(): void {
@@ -194,7 +198,13 @@ export function createInbox(
       const open = items()
         .filter((item) => item.state === "open")
         .sort((a, b) => a.finishedAt - b.finishedAt)
-        .map((item) => ({ ...item, failedChecks: failedChecks(item.agentId) }));
+        .map((item) => {
+          const checks = latestChecks(item.agentId);
+          const failedChecks = checks.filter((check) => !check.passed).map((check) => (check.line ? `${check.command}: ${check.line}` : check.command));
+          // The project can be learned after the item was saved (older state, or the agent list loaded late).
+          const projectName = item.projectName ?? registry.get(LOCAL, item.agentId)?.projectName ?? null;
+          return { ...item, projectName, checks, failedChecks };
+        });
       const resolved = items().filter((item) => item.state !== "open").sort((a, b) => (b.resolvedAt ?? 0) - (a.resolvedAt ?? 0));
       return { generatedAt: now(), hostLabel, items: [...open, ...resolved] };
     },
@@ -261,6 +271,18 @@ export function createInbox(
         return { ok: false, message: `Could not send: ${error instanceof Error ? error.message : String(error)}` };
       } finally {
         busy.delete(itemId);
+      }
+    },
+
+    async fileDiff({ itemId, path }) {
+      const item = find(itemId);
+      const file = item?.files.find((candidate) => candidate.path === path);
+      if (!item || !file) return { ok: false, message: "That file is no longer in the review.", diff: "", truncated: false };
+      try {
+        const result = await readFileDiff(item.cwd, item.baseBranch, file);
+        return { ok: true, message: "", ...result };
+      } catch (error) {
+        return { ok: false, message: `Could not read the diff: ${error instanceof Error ? error.message : String(error)}`, diff: "", truncated: false };
       }
     },
 
