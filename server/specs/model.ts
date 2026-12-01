@@ -1,13 +1,13 @@
 /**
  * Pure rules for the Specs tab: reading a spec file's front matter and sections, linking specs by
  * `after:`, working out each spec's status and problems, and the text edits the tab makes (set the
- * status, a new spec). No files, git or Paseo here, so every rule is unit tested (test/specs.test.ts).
+ * status). No files, git or Paseo here, so every rule is unit tested (test/specs.test.ts).
  *
  * Dependencies follow the Queue's plan rules (./queue/plan.ts): without `after:` a spec waits for the
  * one before it in file order; `after: none` waits for nothing.
  */
 import type { SpecEntry, SpecFileStatus, SpecStage, SpecStatus } from "../../shared/specs";
-import { readFrontMatter, sortSpecFiles, specTitle, stepLabel } from "../queue/plan";
+import { previousInScope, readFrontMatter, refNumber, sortSpecFiles, specScope, specTitle, stepLabel } from "../queue/plan";
 
 const FRONT = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
@@ -19,6 +19,8 @@ export interface ParsedSpec {
   after: string[] | null;
   /** `prs:` from the front matter, as written (numbers or URLs). */
   prs: string[];
+  /** `superseded_by:` as written. */
+  supersededBy: string | null;
   goal: string | null;
   stories: string[];
   acceptance: string[];
@@ -52,13 +54,35 @@ const STATUS_WORDS: Record<string, SpecFileStatus> = {
   draft: "draft",
   wip: "draft",
   idea: "draft",
+  proposed: "draft",
   ready: "ready",
   todo: "ready",
   "to do": "ready",
+  approved: "ready",
+  accepted: "ready",
+  implementing: "implementing",
+  "in progress": "implementing",
+  "in-progress": "implementing",
+  in_progress: "implementing",
+  doing: "implementing",
+  active: "implementing",
+  review: "review",
+  "in review": "review",
+  "in-review": "review",
+  in_review: "review",
+  reviewing: "review",
   done: "done",
   complete: "done",
   completed: "done",
+  implemented: "done",
   shipped: "done",
+  merged: "done",
+  superseded: "superseded",
+  superseeded: "superseded",
+  superceded: "superseded",
+  replaced: "superseded",
+  obsolete: "superseded",
+  deprecated: "superseded",
 };
 
 interface Section {
@@ -150,9 +174,10 @@ export function parseSpec(file: string, text: string): ParsedSpec {
     const word = unquote(rawStatus).toLowerCase();
     const known = STATUS_WORDS[word];
     if (known) fileStatus = known;
-    else problems.push(`status: ${unquote(rawStatus)} is not draft, ready or done. Read as ready.`);
+    else problems.push(`status: ${unquote(rawStatus)} is not one of draft, ready, implementing, review, done, superseded. Read as ready.`);
   }
   const rawPrs = frontValue(text, "prs") ?? frontValue(text, "pr");
+  const rawSuperseded = frontValue(text, "superseded_by") ?? frontValue(text, "superseded-by") ?? frontValue(text, "replaced_by");
   const body = text.replace(FRONT, "");
   const all = sections(body);
   const goalSection = all.find((section) => section.level > 0 && GOAL_HEADING.test(section.heading));
@@ -165,6 +190,7 @@ export function parseSpec(file: string, text: string): ParsedSpec {
     fileStatus,
     after: front.after,
     prs: rawPrs ? list(rawPrs) : [],
+    supersededBy: rawSuperseded ? unquote(rawSuperseded) || null : null,
     goal,
     stories: readStories(all),
     acceptance: acceptSection ? listItems(acceptSection.lines).slice(0, 30) : [],
@@ -190,6 +216,12 @@ export interface SpecWork {
   since: number | null;
   agentId: string | null;
   prUrl: string | null;
+}
+
+/** "SPEC-1102-x.md" → "SPEC-1102"; "07-x.md" → "07". */
+export function specId(file: string, num: string): string {
+  const prefix = /^([A-Za-z]+)[-_ ]?\d/.exec(file)?.[1];
+  return prefix ? `${prefix.toUpperCase()}-${num}` : num;
 }
 
 export function specKey(projectId: string, path: string): string {
@@ -230,14 +262,16 @@ export function buildProjectSpecs(projectId: string, inputs: readonly SpecInput[
     const lower = ref.toLowerCase();
     const stem = (file: string) => file.replace(/\.[^.]+$/, "").toLowerCase();
     let index = files.findIndex((file, i) => labels[i]?.toLowerCase() === lower || file.file.toLowerCase() === lower || stem(file.file) === lower);
-    if (index < 0 && /^\d+$/.test(ref)) index = labels.findIndex((label) => /^\d+$/.test(label) && Number(label) === Number(ref));
+    const number = refNumber(ref);
+    if (index < 0 && number !== null) index = labels.findIndex((label) => /^\d+$/.test(label) && Number(label) === Number(number));
     return index;
   }
 
   const waits: number[][] = parsed.map((spec, index) => {
     const out: number[] = [];
     if (spec.after === null) {
-      if (index > 0) out.push(index - 1);
+      const previous = previousInScope(files, index);
+      if (previous >= 0) out.push(previous);
       return out;
     }
     for (const ref of spec.after) {
@@ -272,15 +306,26 @@ export function buildProjectSpecs(projectId: string, inputs: readonly SpecInput[
     if (task?.prUrl && !prs.some((pr) => pr.url === task.prUrl || pr.label === prLabel(task.prUrl as string))) {
       prs.push({ label: prLabel(task.prUrl), url: task.prUrl, merged: task.stage === "merged" });
     }
+    // A queued task moves a draft or ready spec on; a status written in the file otherwise wins.
     let status: SpecStatus = spec.fileStatus;
-    if (spec.fileStatus !== "done" && task && task.stage !== "merged") status = "active";
-    if (status === "draft" && task) status = "active";
+    if (task && (status === "draft" || status === "ready")) {
+      status = task.stage === "merged" ? "done" : task.stage === "review" || task.stage === "pr" || task.stage === "finished" ? "review" : "implementing";
+    }
+    let supersededBy: string | null = null;
+    if (spec.supersededBy) {
+      const target = resolve(spec.supersededBy);
+      if (target >= 0 && target !== index) supersededBy = keys[target] as string;
+      else problems[index]?.push(`superseded_by: ${spec.supersededBy} matches no spec in this folder.`);
+    }
     return {
       key: keys[index] as string,
       projectId,
       path: input.path,
       file: input.file,
       num: spec.num,
+      id: specId(input.file, spec.num),
+      scope: specScope(input.file),
+      supersededBy,
       title: spec.title,
       fileStatus: spec.fileStatus,
       status,
@@ -326,55 +371,3 @@ export function withStatus(text: string, status: SpecFileStatus): string {
   return text.slice(0, start) + lines.join(eol) + text.slice(start + block.length);
 }
 
-/** "Partial refunds!" → "partial-refunds". */
-export function slugify(title: string): string {
-  return (
-    title
-      .normalize("NFKD")
-      .replace(/[̀-ͯ]/g, "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 48)
-      .replace(/-+$/, "") || "spec"
-  );
-}
-
-/** The next free number, padded like the folder's numbers (two digits by default). */
-export function nextNumber(files: readonly string[]): string {
-  let max = 0;
-  let width = 2;
-  for (const file of files) {
-    const digits = /^(\d+)/.exec(file)?.[1];
-    if (!digits) continue;
-    max = Math.max(max, Number(digits));
-    width = Math.max(width, digits.length);
-  }
-  return String(max + 1).padStart(width, "0");
-}
-
-export function newSpecText(title: string): string {
-  return [
-    "---",
-    `title: ${title}`,
-    "status: draft",
-    "---",
-    "",
-    `# ${title}`,
-    "",
-    "## Goal",
-    "",
-    "What this changes and why, in a sentence or two.",
-    "",
-    "## User stories",
-    "",
-    "### First story",
-    "",
-    "As a …, I want …, so that ….",
-    "",
-    "## Acceptance",
-    "",
-    "- …",
-    "",
-  ].join("\n");
-}

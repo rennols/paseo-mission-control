@@ -4,14 +4,13 @@
  *   `specs`), README.md skipped, at most 200 files and 64 KB of each. It watches those folders
  *   (fs.watch, not recursive) while the tab is open. It never follows a folder or file outside the
  *   project, also through a symlink.
- * - Writes, only when you click: Draft/Ready/Done rewrites the `status:` line of that spec, Save
- *   writes your edited text, New spec creates `<folder>/<NN>-<slug>.md` (and `docs/specs` when the
- *   project has no spec folder). Each write goes to a temp file in the same folder, then a rename.
+ * - Writes, only when you click: a status button rewrites the `status:` line of that spec, Save
+ *   writes your edited text. Each write goes to a temp file in the same folder, then a rename.
  *   It never runs git: the change stays uncommitted for you to commit.
  * Stages come from the queue (a task queued from the spec) and the Review inbox (its PR).
  */
 import { type FSWatcher, watch } from "node:fs";
-import { mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import type { QueueSnapshot, StepStatus } from "../../shared/queue";
@@ -19,7 +18,7 @@ import type { SpecFileStatus, SpecProject, SpecStage, SpecsSnapshot } from "../.
 import type { PluginLogger as Logger } from "../log";
 import type { CatalogService, Project } from "../queue/catalog";
 import type { StateStore } from "../state/store";
-import { type SpecInput, type SpecWork, buildProjectSpecs, newSpecText, nextNumber, slugify, withStatus } from "./model";
+import { type SpecInput, type SpecWork, buildProjectSpecs, withStatus } from "./model";
 
 export const SPEC_FOLDERS = ["docs/specs", "specs"] as const;
 const MAX_FILES = 200;
@@ -37,7 +36,6 @@ export interface SpecsService {
   read(projectId: string, relative: string): Promise<{ ok: boolean; message: string; text: string; editedAt: number }>;
   setStatus(projectId: string, relative: string, status: SpecFileStatus): Promise<Result>;
   save(projectId: string, relative: string, text: string, editedAt: number): Promise<Result>;
-  create(paseo: PaseoApi, projectId: string, title: string): Promise<Result & { path: string | null }>;
   stop(): void;
 }
 
@@ -357,36 +355,6 @@ export function createSpecs(deps: {
       } catch (caught) {
         log.error("specs", "Could not save the spec", caught);
         return { ok: false, message: `Could not write the spec: ${message(caught)}` };
-      }
-    },
-    async create(paseo, projectId, title) {
-      let project = projects.find((entry) => entry.project.id === projectId);
-      if (!project) {
-        await this.rescan(paseo);
-        project = projects.find((entry) => entry.project.id === projectId);
-      }
-      if (!project) return { ok: false, message: "That project is not on this host.", path: null };
-      try {
-        let folderPath = project.folderPath;
-        let folder = project.folder;
-        if (!folderPath || !folder) {
-          const root = await realpath(project.project.path);
-          folder = SPEC_FOLDERS[0];
-          folderPath = path.join(root, folder);
-          await mkdir(folderPath, { recursive: true });
-          folderPath = await realpath(folderPath);
-          if (!inside(root, folderPath)) return { ok: false, message: "docs/specs points outside the project.", path: null };
-        }
-        const names = (await readdir(folderPath)).filter((name) => /\.md$/i.test(name));
-        const file = `${nextNumber(names)}-${slugify(title)}.md`;
-        const target = path.join(folderPath, file);
-        await writeFile(target, newSpecText(title.trim()), { encoding: "utf8", flag: "wx" });
-        log.info("specs", "Created spec", { file: target });
-        await rereadProject(projectId);
-        return { ok: true, message: `Created ${folder}/${file} as a draft. Not committed.`, path: `${folder}/${file}` };
-      } catch (caught) {
-        log.error("specs", "Could not create the spec", caught);
-        return { ok: false, message: `Could not create the spec: ${message(caught)}`, path: null };
       }
     },
     stop() {

@@ -3,27 +3,35 @@
  * host, read by the server and pushed to the app. Plain Zod values only: this module is imported by
  * both the daemon and the app.
  *
- * A spec's status lives in its front matter: `status: draft`, `ready` or `done`. No status means
- * ready. While a queued task works on the spec, the plugin shows where that task stands (its live
- * stage) without writing it to the file.
+ * A spec's status lives in its front matter: `status: draft`, `ready`, `implementing`, `review`,
+ * `done` or `superseded`. No status means ready. While a queued task works on a draft or ready spec,
+ * the plugin shows it as implementing (or review) with the task's stage, without writing the file.
  */
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
-/** Written to the file. */
-export const SpecFileStatusSchema = z.enum(["draft", "ready", "done"]);
+/** Written to the file, in lifecycle order. */
+export const SPEC_STATUSES = ["draft", "ready", "implementing", "review", "done", "superseded"] as const;
+export const SpecFileStatusSchema = z.enum(SPEC_STATUSES);
 export type SpecFileStatus = z.output<typeof SpecFileStatusSchema>;
 
-/** What the explorer shows: the file status, or "active" while a queued task works on it. */
-export const SpecStatusSchema = z.enum(["draft", "ready", "active", "done"]);
-export type SpecStatus = z.output<typeof SpecStatusSchema>;
+/** What the explorer shows: the file status, moved on by a queued task that works on the spec. */
+export const SpecStatusSchema = SpecFileStatusSchema;
+export type SpecStatus = SpecFileStatus;
 
 export const SPEC_STATUS_LABEL: Record<SpecStatus, string> = {
   draft: "Draft",
   ready: "Ready",
-  active: "In progress",
+  implementing: "Implementing",
+  review: "Review",
   done: "Done",
+  superseded: "Superseded",
 };
+
+/** Finished one way or another: listed last and folded. */
+export function isClosed(status: SpecStatus): boolean {
+  return status === "done" || status === "superseded";
+}
 
 /** Where the spec's queued task stands. */
 export const SpecStageSchema = z.enum(["queued", "blocked", "running", "needs", "review", "pr", "merged", "finished"]);
@@ -47,8 +55,14 @@ export const SpecEntrySchema = z.object({
   /** Relative to the project, with forward slashes, e.g. `docs/specs/07-billing.md`. */
   path: z.string(),
   file: z.string(),
-  /** "07" from `07-billing.md`. */
+  /** "07" from `07-billing.md`, "1102" from `SPEC-1102-feature-flags.md`. */
   num: z.string(),
+  /** Short id to show: "07", or "SPEC-1102" for prefixed names. */
+  id: z.string(),
+  /** Module of a SPEC-AANN name: "11". Null for plain numbers. */
+  scope: z.string().nullable(),
+  /** Key of the spec named in `superseded_by:`, when it resolves. */
+  supersededBy: z.string().nullable(),
   title: z.string(),
   fileStatus: SpecFileStatusSchema,
   status: SpecStatusSchema,
@@ -119,11 +133,4 @@ export const specSave = defineRpc({
   name: "specs.file.save",
   input: z.object({ projectId: z.string(), path: z.string(), text: z.string().max(200_000), editedAt: z.number() }),
   output: Result,
-});
-
-/** Creates `<folder>/<next number>-<slug>.md` from a template, as a draft. Never commits. */
-export const specCreate = defineRpc({
-  name: "specs.file.create",
-  input: z.object({ projectId: z.string(), title: z.string().trim().min(1).max(120) }),
-  output: z.object({ ok: z.boolean(), message: z.string(), path: z.string().nullable() }),
 });
