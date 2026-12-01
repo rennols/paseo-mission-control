@@ -9,7 +9,7 @@
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { ExternalLink, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { commitAndOpenPr, inboxFileDiff, sendBack, type ChangedFile, type InboxItem, type InboxSnapshot } from "../shared/queue";
@@ -148,40 +148,6 @@ function Tile({ theme, palette, item, now, selected, compact, onPress }: { theme
   );
 }
 
-function DoneStrip({ theme, items }: { theme: PluginTheme; items: InboxItem[] }) {
-  if (items.length === 0) return null;
-  return (
-    <View style={{ gap: 8 }}>
-      <Caps theme={theme}>LAST 24 HOURS</Caps>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {items.map((item) => {
-          const { title } = headline(item);
-          const pr = item.state === "pr_opened";
-          const inner = (
-            <Chip theme={theme}>
-              <LineIcon name={pr ? "git-pull-request" : "undo-2"} size={14} color={pr ? theme.colors.accent : theme.colors.statusWarning} />
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.meta, maxWidth: 200 }} numberOfLines={1}>
-                {title}
-              </Text>
-            </Chip>
-          );
-          return (
-            <View key={item.id} accessible accessibilityLabel={`${title}: ${pr ? "PR opened" : item.resolution ?? "sent back"}`}>
-              {pr && item.prUrl ? (
-                <ExternalLink href={item.prUrl} accessibilityLabel={`Open the PR for ${title}`}>
-                  {inner}
-                </ExternalLink>
-              ) : (
-                inner
-              )}
-            </View>
-          );
-        })}
-      </View>
-    </View>
-  );
-}
-
 /** A Not ready item: the reasons as chips, and a one-click fix that opens a prefilled note (never sent on its own). */
 function Blockers({ theme, palette, item, onFix, onReview }: { theme: PluginTheme; palette: ReviewPalette; item: InboxItem; onFix: () => void; onReview: () => void }) {
   const failed = item.blockers.filter((blocker) => blocker.kind === "check_failed");
@@ -224,7 +190,6 @@ function ListPane({
   palette,
   snapshot,
   open,
-  resolved,
   selectedId,
   onSelect,
   onFix,
@@ -235,7 +200,6 @@ function ListPane({
   palette: ReviewPalette;
   snapshot: InboxSnapshot;
   open: InboxItem[];
-  resolved: InboxItem[];
   selectedId: string | null;
   onSelect: (id: string) => void;
   onFix: (id: string) => void;
@@ -296,11 +260,6 @@ function ListPane({
                 </View>
               ))
             : null}
-        </View>
-      ) : null}
-      {resolved.length > 0 ? (
-        <View style={{ paddingTop: 16, marginTop: 8, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
-          <DoneStrip theme={theme} items={resolved} />
         </View>
       ) : null}
     </View>
@@ -696,7 +655,6 @@ export function ReviewBoard({
 }) {
   const palette = useMemo(() => reviewPalette(theme), [theme]);
   const open = useMemo(() => snapshot.items.filter((item) => item.state === "open"), [snapshot]);
-  const resolved = useMemo(() => snapshot.items.filter((item) => item.state !== "open"), [snapshot]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("idle");
   const [note, setNote] = useState("");
@@ -743,7 +701,7 @@ export function ReviewBoard({
     }
     return (
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 8 }}>
-        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} resolved={resolved} selectedId={null} onSelect={select} onFix={fix} compact />
+        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} selectedId={null} onSelect={select} onFix={fix} compact />
         <View style={{ paddingTop: 12 }}>
           <Legend theme={theme} palette={palette} />
         </View>
@@ -760,7 +718,7 @@ export function ReviewBoard({
   return (
     <View style={{ flex: 1, flexDirection: "row" }}>
       <ScrollView style={{ width: 600, flexGrow: 0, borderRightWidth: 1, borderRightColor: theme.colors.border }} contentContainerStyle={{ padding: 20, gap: 4 }}>
-        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} resolved={resolved} selectedId={null} onSelect={select} onFix={fix} compact={false} />
+        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} selectedId={null} onSelect={select} onFix={fix} compact={false} />
         <View style={{ paddingTop: 24 }}>
           <Legend theme={theme} palette={palette} />
         </View>
