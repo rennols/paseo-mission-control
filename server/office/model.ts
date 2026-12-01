@@ -9,6 +9,8 @@ import type { Helper, NowKind } from "../../shared/live";
 export const HELPER_KEEP_MS = 10 * 60_000;
 /** At most this many helpers per agent. The oldest finished ones leave first. */
 export const MAX_HELPERS = 8;
+/** The Live board's activity strip covers this many one-minute buckets. */
+export const ACTIVITY_MINUTES = 30;
 
 export interface Activity {
   now: string | null;
@@ -16,10 +18,47 @@ export interface Activity {
   nowAt: number | null;
   /** By tool call id. */
   helpers: Map<string, Helper>;
+  /** Tool calls per minute (key: epoch minute), for the Live board's activity strip. */
+  minutes: Map<number, { calls: number; edits: number }>;
+  /** Tool call ids already counted: a call arrives more than once (running, then completed). */
+  counted: Set<string>;
 }
 
 export function emptyActivity(): Activity {
-  return { now: null, nowKind: null, nowAt: null, helpers: new Map() };
+  return { now: null, nowKind: null, nowAt: null, helpers: new Map(), minutes: new Map(), counted: new Set() };
+}
+
+/** Counts a tool call once, in the minute it was first seen. Returns true when a bucket changed. */
+function countCall(activity: Activity, item: Rec, kind: NowKind | null, at: number): boolean {
+  if (item.type !== "tool_call") return false;
+  const id = str(item.callId);
+  if (id) {
+    if (activity.counted.has(id)) return false;
+    activity.counted.add(id);
+  }
+  const minute = Math.floor(at / 60_000);
+  const bucket = activity.minutes.get(minute) ?? { calls: 0, edits: 0 };
+  bucket.calls += 1;
+  if (kind === "edit") bucket.edits += 1;
+  activity.minutes.set(minute, bucket);
+  const oldest = minute - ACTIVITY_MINUTES;
+  for (const key of activity.minutes.keys()) if (key <= oldest) activity.minutes.delete(key);
+  if (activity.counted.size > 2000) activity.counted = new Set([...activity.counted].slice(-500));
+  return true;
+}
+
+/**
+ * The last 30 minutes as one bucket per minute, oldest first, ending with the minute of `at`.
+ * Each entry is [tool calls, of which edits].
+ */
+export function minutesOf(activity: Activity, at: number): Array<[number, number]> {
+  const last = Math.floor(at / 60_000);
+  const out: Array<[number, number]> = [];
+  for (let minute = last - ACTIVITY_MINUTES + 1; minute <= last; minute += 1) {
+    const bucket = activity.minutes.get(minute);
+    out.push(bucket ? [bucket.calls, bucket.edits] : [0, 0]);
+  }
+  return out;
 }
 
 type Rec = Record<string, unknown>;
@@ -159,6 +198,7 @@ export function applyItem(activity: Activity, value: unknown, at: number): boole
 
   // A helper's later progress updates show on its own desk, not on the parent's now line.
   const now = helperCall && !newHelper ? null : describeNow(item);
+  if (countCall(activity, item, describeNow(item)?.kind ?? null, at)) changed = true;
   if (now && (now.text !== activity.now || now.kind !== activity.nowKind)) {
     activity.now = now.text;
     activity.nowKind = now.kind;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HELPER_KEEP_MS, MAX_HELPERS, applyItem, describeNow, emptyActivity, endTurn, helpersOf } from "../server/office/model";
+import { HELPER_KEEP_MS, MAX_HELPERS, applyItem, describeNow, emptyActivity, endTurn, helpersOf, minutesOf } from "../server/office/model";
 import { buildRooms, deskTime, isQuiet, officeCounts, roomMeta } from "../client/office-format";
 import type { AgentRow } from "../shared/live";
 
@@ -176,5 +176,29 @@ describe("buildRooms", () => {
   it("drops the branch from the room subtitle when it repeats the room name", () => {
     expect(roomMeta(row("x", "idle", { workspaceName: "master", branch: "master" }))).toBe("neuro");
     expect(roomMeta(row("x", "idle", { workspaceName: "repo", branch: "feat/q", watched: false }))).toBe("neuro · feat/q · read only");
+  });
+});
+
+describe("minutesOf", () => {
+  it("counts each tool call once, in the minute it was first seen, and marks edits", () => {
+    const activity = emptyActivity();
+    const t0 = 100 * 60_000;
+    applyItem(activity, call("a", "running", { type: "edit", filePath: "/r/cart.js" }), t0 + 1_000);
+    applyItem(activity, call("a", "completed", { type: "edit", filePath: "/r/cart.js" }), t0 + 70_000);
+    applyItem(activity, call("b", "running", { type: "shell", command: "npm test" }), t0 + 70_000);
+    applyItem(activity, { type: "reasoning", text: "hmm" }, t0 + 75_000);
+    const minutes = minutesOf(activity, t0 + 80_000);
+    expect(minutes).toHaveLength(30);
+    expect(minutes.at(-2)).toEqual([1, 1]);
+    expect(minutes.at(-1)).toEqual([1, 0]);
+    expect(minutes.slice(0, -2).every(([calls]) => calls === 0)).toBe(true);
+  });
+
+  it("drops minutes older than the strip", () => {
+    const activity = emptyActivity();
+    applyItem(activity, call("a", "running", { type: "read", filePath: "/r/a.ts" }), 0);
+    applyItem(activity, call("b", "running", { type: "read", filePath: "/r/b.ts" }), 40 * 60_000);
+    expect(activity.minutes.size).toBe(1);
+    expect(minutesOf(activity, 40 * 60_000).reduce((sum, [calls]) => sum + calls, 0)).toBe(1);
   });
 });

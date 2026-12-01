@@ -10,7 +10,7 @@ import { inboxWatch, type InboxSnapshot } from "../shared/queue";
 import { ScreenState } from "./parts";
 import { ReviewBoard } from "./review-board";
 
-export function InboxScreen({ theme, layout, navigation, host }: PluginScreenProps) {
+export function InboxScreen({ theme, layout, navigation, host, focusId = null }: PluginScreenProps & { focusId?: string | null }) {
   const [snapshot, setSnapshot] = useState<InboxSnapshot | null>(null);
   const subscription = useSubscription(inboxWatch, {}, setSnapshot);
 
@@ -18,5 +18,5 @@ export function InboxScreen({ theme, layout, navigation, host }: PluginScreenPro
     return <ScreenState theme={theme} hostLabel={host.label} error={subscription.status === "error" ? subscription.error.message : null} />;
   }
   const openChat = navigation ? (agentId: string) => navigation.openAgent({ agentId }) : null;
-  return <ReviewBoard theme={theme} compact={layout.compact} snapshot={snapshot} hostId={host.id} onOpenChat={openChat} />;
+  return <ReviewBoard theme={theme} compact={layout.compact} snapshot={snapshot} hostId={host.id} onOpenChat={openChat} initialId={focusId} />;
 }
