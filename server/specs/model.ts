@@ -28,6 +28,15 @@ export interface ParsedSpec {
   storyBodies: (string | null)[];
   questions: SpecQuestion[];
   decisions: string[];
+  storyIds: string[];
+  acceptIds: string[];
+  acceptCovers: string[][];
+  acceptProof: (string | null)[];
+  requirements: SpecEntry["requirements"];
+  surfaces: SpecEntry["surfaces"];
+  extras: SpecEntry["extras"];
+  meta: SpecEntry["meta"];
+  template: boolean;
   /** Front matter values the file has that we don't understand, e.g. "status: wip". */
   problems: string[];
 }
@@ -59,34 +68,37 @@ const STATUS_WORDS: Record<string, SpecFileStatus> = {
   wip: "draft",
   idea: "draft",
   proposed: "draft",
-  ready: "ready",
-  todo: "ready",
-  "to do": "ready",
-  approved: "ready",
-  accepted: "ready",
+  review: "review",
+  "in review": "review",
+  "in-review": "review",
+  in_review: "review",
+  reviewing: "review",
+  approved: "approved",
+  accepted: "approved",
+  ready: "approved",
+  todo: "approved",
+  "to do": "approved",
   implementing: "implementing",
   "in progress": "implementing",
   "in-progress": "implementing",
   in_progress: "implementing",
   doing: "implementing",
   active: "implementing",
-  review: "review",
-  "in review": "review",
-  "in-review": "review",
-  in_review: "review",
-  reviewing: "review",
   done: "done",
   complete: "done",
   completed: "done",
   implemented: "done",
   shipped: "done",
   merged: "done",
-  superseded: "superseded",
-  superseeded: "superseded",
-  superceded: "superseded",
-  replaced: "superseded",
-  obsolete: "superseded",
-  deprecated: "superseded",
+  cancelled: "cancelled",
+  canceled: "cancelled",
+  dropped: "cancelled",
+  superseded: "cancelled",
+  superseeded: "cancelled",
+  superceded: "cancelled",
+  replaced: "cancelled",
+  obsolete: "cancelled",
+  deprecated: "cancelled",
 };
 
 interface Section {
@@ -201,7 +213,7 @@ export function readQuestions(lines: readonly string[]): SpecQuestion[] {
     const id = questionId(current.text);
     let unique = id;
     for (let n = 2; out.some((q) => q.id === unique); n++) unique = `${id}-${n}`;
-    out.push({ id: unique, ...current });
+    out.push({ id: unique, ...current, dependency: /\bSPEC-?\d+/i.test(current.text) });
     current = null;
   };
   for (const line of lines) {
@@ -234,24 +246,219 @@ export function readQuestions(lines: readonly string[]): SpecQuestion[] {
   return out.filter((q) => q.text).slice(0, 50);
 }
 
+// ---------------------------------------------------------------------------------------------
+// The spec template: tables and id'd blocks (US-NN, FR-NN, UI-NN, AC-NN, ON)
+// ---------------------------------------------------------------------------------------------
+
+const ID = /^[A-Z]{1,4}-?\d+[a-z]?$/;
+
+/** The first Markdown table in the lines: header cells and body rows (cells trimmed, raw text). */
+export function readTable(lines: readonly string[]): { header: string[]; rows: string[][]; at: number[] } | null {
+  const cells = (line: string) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((cell) => cell.trim());
+  for (let i = 0; i + 1 < lines.length; i++) {
+    const head = lines[i] ?? "";
+    const rule = lines[i + 1] ?? "";
+    if (!/^\s*\|/.test(head) || !/^\s*\|?\s*:?-{2,}/.test(rule)) continue;
+    const header = cells(head).map((cell) => clean(cell).toLowerCase());
+    const rows: string[][] = [];
+    const at: number[] = [];
+    for (let j = i + 2; j < lines.length && /^\s*\|/.test(lines[j] ?? ""); j++) {
+      rows.push(cells(lines[j] as string));
+      at.push(j);
+    }
+    return { header, rows, at };
+  }
+  return null;
+}
+
+function column(header: readonly string[], pattern: RegExp): number {
+  return header.findIndex((cell) => pattern.test(cell));
+}
+
+function ids(text: string, prefix: string): string[] {
+  return [...new Set((text.toUpperCase().match(new RegExp(`\\b${prefix}-?\\d+\\b`, "g")) ?? []).map((id) => id.replace(/^([A-Z]+)(\d)/, "$1-$2")))];
+}
+
+/** "### FR-01: Rule name" → id and name. */
+function idHeading(heading: string, prefix: string): { id: string; title: string } | null {
+  const match = new RegExp(`^(${prefix}-?\\d+)\\s*[:.—–-]?\\s*(.*)$`, "i").exec(clean(heading));
+  return match ? { id: (match[1] ?? "").toUpperCase(), title: (match[2] ?? "").trim() } : null;
+}
+
+function subsections(all: readonly Section[], parent: number): Section[] {
+  const out: Section[] = [];
+  const level = all[parent]?.level ?? 0;
+  for (let i = parent + 1; i < all.length; i++) {
+    const section = all[i] as Section;
+    if (section.level <= level) break;
+    if (section.level === level + 1) out.push(section);
+  }
+  return out;
+}
+
+/** Paragraph text of a section, comments already removed: up to `max` characters. */
+function paragraphs(lines: readonly string[], max = 1200): string | null {
+  const out: string[] = [];
+  let para: string[] = [];
+  const flush = () => {
+    if (para.length) out.push(clean(para.join(" ")));
+    para = [];
+  };
+  for (const line of lines) {
+    if (line.trim() === "") flush();
+    else if (/^\s*\|/.test(line) || /^\s*(```|~~~)/.test(line)) flush();
+    else para.push(line.trim().replace(/^[-*+]\s+/, "• "));
+  }
+  flush();
+  const text = out.filter(Boolean).join("\n\n").trim();
+  return text ? text.slice(0, max) : null;
+}
+
+interface TemplateParts {
+  stories: { ids: string[]; texts: string[] } | null;
+  accept: { ids: string[]; texts: string[]; covers: string[][]; proof: (string | null)[] } | null;
+  questions: { open: SpecQuestion[]; resolved: string[] } | null;
+  requirements: SpecEntry["requirements"];
+  surfaces: SpecEntry["surfaces"];
+  extras: SpecEntry["extras"];
+}
+
+const STORY_TABLE = /^as an?$/;
+const FR_HEADING = /^functional\s+requirements|^requirements|^business\s+rules/i;
+const UI_HEADING = /^ui\b|^user\s+interface|^screens?\b/i;
+const EXTRA_HEADING = /^scope|non-goals|^logical\s+data|integration|^data\b|^risks?\b|rollback/i;
+
+/** "Recommended: A — why. Option: B. Option: C." in a Resolution cell. */
+export function readRecommendation(cell: string): { options: string[]; recommended: number | null; reason: string | null } {
+  const parts = cell.split(/\b(recommended|recommendation|option|alternative)\s*[:：]\s*/i);
+  const options: string[] = [];
+  let recommended: number | null = null;
+  let reason: string | null = null;
+  for (let i = 1; i < parts.length; i += 2) {
+    const label = (parts[i] ?? "").toLowerCase();
+    const value = (parts[i + 1] ?? "").trim().replace(/[.;]\s*$/, "");
+    const split = splitReason(value);
+    if (!split.answer) continue;
+    if (label.startsWith("recommend") && recommended === null) {
+      options.unshift(split.answer);
+      recommended = 0;
+      reason = split.reason;
+    } else if (!options.includes(split.answer)) options.push(split.answer);
+  }
+  return { options, recommended, reason };
+}
+
+function readTemplate(all: readonly Section[]): TemplateParts {
+  const parts: TemplateParts = { stories: null, accept: null, questions: null, requirements: [], surfaces: [], extras: [] };
+  const storySection = all.find((section) => section.level > 0 && STORY_HEADING.test(section.heading));
+  const storyTable = storySection ? readTable(storySection.lines) : null;
+  if (storyTable && storyTable.header.some((cell) => STORY_TABLE.test(cell))) {
+    const id = column(storyTable.header, /^id$/);
+    const who = column(storyTable.header, STORY_TABLE);
+    const want = column(storyTable.header, /^i want/);
+    const why = column(storyTable.header, /^so that/);
+    const out = { ids: [] as string[], texts: [] as string[] };
+    for (const row of storyTable.rows) {
+      const [a, b, c] = [row[who] ?? "", row[want] ?? "", row[why] ?? ""].map(clean);
+      if (!a && !b && !c) continue;
+      out.ids.push(clean(row[id] ?? "") || `US-${String(out.ids.length + 1).padStart(2, "0")}`);
+      out.texts.push(`As a ${a}, I want ${b}${c ? `, so that ${c}` : ""}`.replace(/\s+/g, " "));
+    }
+    parts.stories = out;
+  }
+  const acceptSection = all.find((section) => section.level > 0 && ACCEPT_HEADING.test(section.heading));
+  const acceptTable = acceptSection ? readTable(acceptSection.lines) : null;
+  if (acceptTable && acceptTable.header.some((cell) => /criterion|criteria/.test(cell))) {
+    const id = column(acceptTable.header, /^id$/);
+    const text = column(acceptTable.header, /criterion|criteria/);
+    const covers = column(acceptTable.header, /^covers?/);
+    const proof = column(acceptTable.header, /proven|proof|how/);
+    const out = { ids: [] as string[], texts: [] as string[], covers: [] as string[][], proof: [] as (string | null)[] };
+    for (const row of acceptTable.rows) {
+      const criterion = clean(row[text] ?? "");
+      if (!criterion) continue;
+      out.ids.push(clean(row[id] ?? "") || `AC-${String(out.ids.length + 1).padStart(2, "0")}`);
+      out.texts.push(criterion);
+      out.covers.push(covers >= 0 ? [...ids(row[covers] ?? "", "FR"), ...ids(row[covers] ?? "", "US")] : []);
+      out.proof.push(proof >= 0 ? clean(row[proof] ?? "") || null : null);
+    }
+    parts.accept = out;
+  }
+  const questionSection = all.find((section) => section.level > 0 && QUESTIONS_HEADING.test(section.heading));
+  const questionTable = questionSection ? readTable(questionSection.lines) : null;
+  if (questionTable && column(questionTable.header, /^status$/) >= 0) {
+    const id = column(questionTable.header, /^id$/);
+    const text = column(questionTable.header, /question|dependency/);
+    const status = column(questionTable.header, /^status$/);
+    const resolution = column(questionTable.header, /resolution|answer/);
+    const out = { open: [] as SpecQuestion[], resolved: [] as string[] };
+    for (const row of questionTable.rows) {
+      const question = clean(row[text] ?? "");
+      if (!question) continue;
+      const rowId = clean(row[id] ?? "") || questionId(question);
+      const answer = clean(row[resolution] ?? "");
+      if (/^resolved$/i.test(clean(row[status] ?? ""))) out.resolved.push(`${rowId}: ${question} → ${answer || "resolved"}`);
+      else out.open.push({ id: rowId, text: question, ...readRecommendation(row[resolution] ?? ""), dependency: /\bSPEC-?\d+/i.test(question) });
+    }
+    parts.questions = out;
+  }
+  const frIndex = all.findIndex((section) => section.level > 0 && FR_HEADING.test(section.heading));
+  if (frIndex >= 0) {
+    for (const sub of subsections(all, frIndex)) {
+      const head = idHeading(sub.heading, "FR");
+      if (!head) continue;
+      const servesLine = sub.lines.find((line) => /^\s*serves\s*:/i.test(line)) ?? "";
+      parts.requirements.push({ id: head.id, title: head.title, serves: ids(servesLine, "US"), text: paragraphs(sub.lines.filter((line) => line !== servesLine), 900) });
+    }
+  }
+  const uiIndex = all.findIndex((section) => section.level > 0 && UI_HEADING.test(section.heading));
+  if (uiIndex >= 0) {
+    for (const sub of subsections(all, uiIndex)) {
+      const head = idHeading(sub.heading, "UI");
+      if (!head) continue;
+      const text = paragraphs(sub.lines, 900);
+      parts.surfaces.push({ id: head.id, title: head.title, text, mockup: !/no mockup yet/i.test(sub.lines.join(" ")) });
+    }
+  }
+  for (const section of all) {
+    if (section.level !== 2 || !EXTRA_HEADING.test(section.heading)) continue;
+    const lines = section.lines.map((line) => line.replace(/\s+$/, ""));
+    while (lines.length && lines[0]?.trim() === "") lines.shift();
+    while (lines.length && lines[lines.length - 1]?.trim() === "") lines.pop();
+    if (lines.length) parts.extras.push({ title: section.heading, lines: lines.slice(0, 60) });
+  }
+  return parts;
+}
+
+function frontText(text: string, key: string): string | null {
+  const raw = frontValue(text, key);
+  if (raw === null) return null;
+  const value = unquote(raw.replace(/\s+#.*$/, "").trim());
+  return value && !/^(null|~|none)$/i.test(value) ? value : null;
+}
+
 export function parseSpec(file: string, text: string): ParsedSpec {
   const problems: string[] = [];
   const front = readFrontMatter(text);
   const rawStatus = frontValue(text, "status");
-  let fileStatus: SpecFileStatus = "ready";
-  if (rawStatus !== null && rawStatus.trim() !== "") {
-    const word = unquote(rawStatus).toLowerCase();
-    const known = STATUS_WORDS[word];
+  let fileStatus: SpecFileStatus = "draft";
+  const statusWord = rawStatus === null ? "" : unquote(rawStatus.replace(/\s+#.*$/, "").trim());
+  if (statusWord !== "") {
+    const known = STATUS_WORDS[statusWord.toLowerCase()];
     if (known) fileStatus = known;
-    else problems.push(`status: ${unquote(rawStatus)} is not one of draft, ready, implementing, review, done, superseded. Read as ready.`);
+    else problems.push(`status: ${statusWord} is not one of draft, review, approved, implementing, done, cancelled. Read as draft.`);
   }
+  const approvedBy = frontText(text, "approved_by");
+  if (fileStatus === "approved" && !approvedBy && frontValue(text, "approved_by") !== null) problems.push("status: approved but approved_by is empty. Only the owner approves a spec.");
   const rawPrs = frontValue(text, "prs") ?? frontValue(text, "pr");
   const rawSuperseded = frontValue(text, "superseded_by") ?? frontValue(text, "superseded-by") ?? frontValue(text, "replaced_by");
-  const body = text.replace(FRONT, "");
+  // HTML comments are the template's instructions, not the spec.
+  const body = text.replace(FRONT, "").replace(/<!--[\s\S]*?-->/g, "");
   const all = sections(body);
+  const template = readTemplate(all);
   const goalSection = all.find((section) => section.level > 0 && GOAL_HEADING.test(section.heading));
   const titleIndex = all.findIndex((section) => section.level === 1);
-  const goal = firstParagraph(goalSection?.lines ?? all[titleIndex >= 0 ? titleIndex : 0]?.lines ?? []);
+  const goal = goalSection ? paragraphs(goalSection.lines) : firstParagraph(all[titleIndex >= 0 ? titleIndex : 0]?.lines ?? []);
   const acceptSection = all.find((section) => section.level > 0 && ACCEPT_HEADING.test(section.heading));
   const questionsSection = all.find((section) => section.level > 0 && QUESTIONS_HEADING.test(section.heading));
   const decisionsSection = all.find((section) => section.level > 0 && DECISIONS_HEADING.test(section.heading));
@@ -264,11 +471,29 @@ export function parseSpec(file: string, text: string): ParsedSpec {
     prs: rawPrs ? list(rawPrs) : [],
     supersededBy: rawSuperseded ? unquote(rawSuperseded) || null : null,
     goal,
-    stories: stories.titles,
-    storyBodies: stories.bodies,
-    acceptance: acceptSection ? listItems(acceptSection.lines).slice(0, 30) : [],
-    questions: questionsSection ? readQuestions(questionsSection.lines) : [],
-    decisions: decisionsSection ? listItems(decisionsSection.lines).slice(0, 100) : [],
+    stories: template.stories ? template.stories.texts.slice(0, 60) : stories.titles,
+    storyBodies: template.stories ? template.stories.texts.slice(0, 60).map(() => null) : stories.bodies,
+    storyIds: template.stories ? template.stories.ids.slice(0, 60) : [],
+    acceptance: template.accept ? template.accept.texts.slice(0, 80) : acceptSection ? listItems(acceptSection.lines).slice(0, 30) : [],
+    acceptIds: template.accept?.ids.slice(0, 80) ?? [],
+    acceptCovers: template.accept?.covers.slice(0, 80) ?? [],
+    acceptProof: template.accept?.proof.slice(0, 80) ?? [],
+    questions: template.questions ? template.questions.open : questionsSection ? readQuestions(questionsSection.lines) : [],
+    decisions: [...(template.questions?.resolved ?? []), ...(decisionsSection ? listItems(decisionsSection.lines) : [])].slice(0, 100),
+    requirements: template.requirements.slice(0, 80),
+    surfaces: template.surfaces.slice(0, 40),
+    extras: template.extras,
+    meta: {
+      specId: frontText(text, "id"),
+      approvedBy,
+      brief: frontText(text, "brief"),
+      design: list(frontValue(text, "design") ?? "").filter((item) => !/^(null|~)$/i.test(item)),
+      designApproved: frontText(text, "design_approved"),
+      contract: frontText(text, "contract"),
+      prd: frontText(text, "prd"),
+      designSystem: frontText(text, "design_system"),
+    },
+    template: !!(template.stories || template.accept || template.questions),
     problems,
   };
 }
@@ -383,10 +608,12 @@ export function buildProjectSpecs(projectId: string, inputs: readonly SpecInput[
     if (task?.prUrl && !prs.some((pr) => pr.url === task.prUrl || pr.label === prLabel(task.prUrl as string))) {
       prs.push({ label: prLabel(task.prUrl), url: task.prUrl, merged: task.stage === "merged" });
     }
-    // A queued task moves a draft or ready spec on; a status written in the file otherwise wins.
+    // A queued task moves a spec that is not yet being built on: implementing while it runs (its
+    // stage shows review or PR), done once merged. A status written in the file otherwise wins.
+    // "review" is the spec's own review by the owner, never the code review.
     let status: SpecStatus = spec.fileStatus;
-    if (task && (status === "draft" || status === "ready")) {
-      status = task.stage === "merged" ? "done" : task.stage === "review" || task.stage === "pr" || task.stage === "finished" ? "review" : "implementing";
+    if (task && (status === "draft" || status === "review" || status === "approved")) {
+      status = task.stage === "merged" ? "done" : "implementing";
     }
     const hints = specHints(spec, index, ids, storiesByText);
     let supersededBy: string | null = null;
@@ -421,6 +648,15 @@ export function buildProjectSpecs(projectId: string, inputs: readonly SpecInput[
       storyBodies: spec.storyBodies,
       questions: spec.questions,
       decisions: spec.decisions,
+      storyIds: spec.storyIds,
+      acceptIds: spec.acceptIds,
+      acceptCovers: spec.acceptCovers,
+      acceptProof: spec.acceptProof,
+      requirements: spec.requirements,
+      surfaces: spec.surfaces,
+      extras: spec.extras,
+      meta: spec.meta,
+      template: spec.template,
       hints,
       storyCount: spec.stories.length,
       questionCount: spec.questions.length,
@@ -440,6 +676,13 @@ export function slimSpec(spec: SpecEntry): SpecEntry {
     acceptance: [],
     questions: [],
     decisions: [],
+    storyIds: [],
+    acceptIds: [],
+    acceptCovers: [],
+    acceptProof: [],
+    requirements: [],
+    surfaces: [],
+    extras: [],
     hints: [],
     storyCount: spec.stories.length,
     questionCount: spec.questions.length,
@@ -492,6 +735,7 @@ export function storyIndex(all: readonly ParsedSpec[]): Map<string, { spec: numb
 }
 
 export function specHints(spec: ParsedSpec, self: number, ids: readonly string[], stories: Map<string, { spec: number; story: number }[]>): SpecHint[] {
+  if (spec.template) return templateHints(spec, self, ids, stories);
   const hints: SpecHint[] = [];
   if (!spec.goal) hints.push({ target: "goal", kind: "empty", text: "No goal paragraph. Say what this spec is for." });
   if (spec.questions.length > 0) {
@@ -537,6 +781,51 @@ export function specHints(spec: ParsedSpec, self: number, ids: readonly string[]
   return hints.slice(0, 40);
 }
 
+/** Hints for the template: the ids say what serves and covers what, so no word guessing. */
+function templateHints(spec: ParsedSpec, self: number, ids: readonly string[], stories: Map<string, { spec: number; story: number }[]>): SpecHint[] {
+  const hints: SpecHint[] = [];
+  if (!spec.goal) hints.push({ target: "goal", kind: "empty", text: "Problem and outcome is empty. Say who has the problem and what changes for them." });
+  const open = spec.questions.length;
+  if (open > 0) {
+    const deps = spec.questions.filter((question) => question.dependency).length;
+    const what = deps === open ? (open === 1 ? "1 dependency is" : `${open} dependencies are`) : open === 1 ? "1 open question is" : `${open} open questions are`;
+    hints.push({ target: null, kind: "questions", text: `${what} still open. The owner approves only when every row is resolved.` });
+  }
+  if (spec.stories.length === 0) hints.push({ target: null, kind: "empty", text: "No user stories yet." });
+  if (spec.requirements.length > 0 && spec.acceptance.length === 0) hints.push({ target: null, kind: "empty", text: "No acceptance criteria yet. Nothing says when this is done." });
+  const covered = new Set(spec.acceptCovers.flat());
+  const served = new Set(spec.requirements.flatMap((fr) => fr.serves));
+  spec.storyIds.forEach((id, index) => {
+    if (!served.has(id) && !covered.has(id)) hints.push({ target: `story:${index}`, kind: "unserved", text: `${id} isn't served by any FR or covered by an AC.` });
+  });
+  spec.requirements.forEach((fr, index) => {
+    if (fr.serves.length === 0) hints.push({ target: `fr:${index}`, kind: "unserved", text: `${fr.id} has no Serves line.` });
+    else {
+      const unknown = fr.serves.filter((id) => !spec.storyIds.includes(id));
+      if (unknown.length > 0) hints.push({ target: `fr:${index}`, kind: "unserved", text: `${fr.id} serves ${unknown.join(", ")}, which isn't in the stories table.` });
+    }
+    if (!covered.has(fr.id)) hints.push({ target: `fr:${index}`, kind: "uncovered", text: `No AC covers ${fr.id}.` });
+  });
+  spec.acceptance.forEach((line, index) => {
+    const id = spec.acceptIds[index] ?? `AC ${index + 1}`;
+    if (!spec.acceptProof[index]) hints.push({ target: `accept:${index}`, kind: "proof", text: `${id} doesn't say how it is proven.` });
+    if ((spec.acceptCovers[index] ?? []).length === 0) hints.push({ target: `accept:${index}`, kind: "uncovered", text: `${id} covers no FR.` });
+    const word = VAGUE.exec(line)?.[1];
+    if (word) hints.push({ target: `accept:${index}`, kind: "vague", text: `"${word}" can't be checked. Say what should be true.` });
+  });
+  spec.surfaces.forEach((ui, index) => {
+    if (!ui.mockup) hints.push({ target: `ui:${index}`, kind: "empty", text: `${ui.id} has no mockup yet.` });
+  });
+  spec.stories.forEach((_, index) => {
+    const twins = stories.get(normalise(storyText(spec, index))) ?? [];
+    for (const twin of twins) {
+      if (twin.spec === self) continue;
+      hints.push({ target: `story:${index}`, kind: "overlap", text: `${spec.storyIds[index] ?? `Story ${index + 1}`} is also in ${ids[twin.spec] ?? "another spec"}.` });
+    }
+  });
+  return hints.slice(0, 60);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Resolving open questions
 // ---------------------------------------------------------------------------------------------
@@ -571,6 +860,8 @@ function headingSpans(lines: readonly string[]): Span[] {
  * the ids is in the file.
  */
 export function resolveQuestions(text: string, answers: readonly QuestionAnswer[], date: string): string | null {
+  const table = resolveTableRows(text, answers, date);
+  if (table !== undefined) return table;
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);
   const frontEnd = (() => {
@@ -639,6 +930,53 @@ export function resolveQuestions(text: string, answers: readonly QuestionAnswer[
     next.splice(at, 0, ...block);
   }
   return next.join(eol);
+}
+
+const cell = (text: string) => text.trim().replace(/\s+/g, " ").replace(/\|/g, "\\|");
+
+/**
+ * The template's "Open questions and dependencies" table: each answered row gets Status resolved and
+ * Resolution `<answer>. <note> (<date>)`. Undefined when the spec has no such table (use the list
+ * form), null when none of the ids is an open row.
+ */
+function resolveTableRows(text: string, answers: readonly QuestionAnswer[], date: string): string | null | undefined {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  const frontEnd = (() => {
+    const match = FRONT.exec(text);
+    return match ? match[0].split(/\r?\n/).length - 1 : 0;
+  })();
+  const span = headingSpans(lines).find((item) => item.start >= frontEnd && QUESTIONS_HEADING.test(item.heading));
+  if (!span) return undefined;
+  // Comments can't hide a table we write into: mask them line by line, keeping line numbers.
+  const section = lines.slice(span.start + 1, span.end);
+  const masked = section.join("\n").replace(/<!--[\s\S]*?-->/g, (match) => match.replace(/[^\n]/g, " ")).split("\n");
+  const table = readTable(masked);
+  if (!table) return undefined;
+  const status = column(table.header, /^status$/);
+  if (status < 0) return undefined;
+  const id = column(table.header, /^id$/);
+  const text_ = column(table.header, /question|dependency/);
+  const resolution = column(table.header, /resolution|answer/);
+  const byId = new Map(answers.map((answer) => [answer.questionId, answer]));
+  let changed = 0;
+  table.rows.forEach((row, index) => {
+    const question = clean(row[text_] ?? "");
+    const rowId = clean(row[id] ?? "") || questionId(question);
+    const answer = byId.get(rowId);
+    if (!answer || /^resolved$/i.test(clean(row[status] ?? ""))) return;
+    const cells = [...row];
+    while (cells.length < table.header.length) cells.push("");
+    cells[status] = "resolved";
+    const note = cell(answer.note);
+    if (resolution >= 0) cells[resolution] = `${cell(answer.answer)}${note ? `. ${note}` : ""} (${date})`;
+    const at = span.start + 1 + (table.at[index] as number);
+    const original = lines[at] ?? "";
+    const indent = /^\s*/.exec(original)?.[0] ?? "";
+    lines[at] = `${indent}| ${cells.join(" | ")} |`;
+    changed += 1;
+  });
+  return changed === 0 ? null : lines.join(eol);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -711,25 +1049,45 @@ export function trimDiff(diff: readonly DiffLine[], context = 2): DiffLine[] {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Sets `status:` in the front matter, keeping every other line as written. Adds the line, or a
- * front matter block, when there is none.
+ * Sets one front matter key, keeping every other line as written. Adds the line (after title:, or
+ * at the end), or a front matter block, when there is none.
  */
-export function withStatus(text: string, status: SpecFileStatus): string {
+export function withFront(text: string, key: string, value: string): string {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const match = FRONT.exec(text);
   if (!match) {
-    const bom = text.startsWith("﻿") ? "﻿" : "";
-    return `${bom}---${eol}status: ${status}${eol}---${eol}${text.slice(bom.length)}`;
+    const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+    return `${bom}---${eol}${key}: ${value}${eol}---${eol}${text.slice(bom.length)}`;
   }
   const block = match[1] ?? "";
   const lines = block.split(/\r?\n/);
-  const at = lines.findIndex((line) => /^\s*status\s*:/i.test(line));
-  if (at >= 0) lines[at] = `status: ${status}`;
-  else {
-    const titleAt = lines.findIndex((line) => /^\s*title\s*:/i.test(line));
-    lines.splice(titleAt >= 0 ? titleAt + 1 : lines.length, 0, `status: ${status}`);
+  const at = lines.findIndex((line) => new RegExp(`^\\s*${key}\\s*:`, "i").test(line));
+  if (at >= 0) {
+    const comment = /\s+#.*$/.exec(lines[at] ?? "")?.[0] ?? "";
+    lines[at] = `${key}: ${value}${comment}`;
+  } else {
+    const after = key === "approved_by" ? lines.findIndex((line) => /^\s*status\s*:/i.test(line)) : lines.findIndex((line) => /^\s*title\s*:/i.test(line));
+    lines.splice(after >= 0 ? after + 1 : lines.length, 0, `${key}: ${value}`);
   }
   const start = match[0].indexOf(block);
   return text.slice(0, start) + lines.join(eol) + text.slice(start + block.length);
 }
 
+/**
+ * Sets `status:`. Going back to draft or review takes the owner's approval away: approved_by is
+ * set to null when the file has that line. `approved` is written only by approveSpec.
+ */
+export function withStatus(text: string, status: SpecFileStatus): string {
+  let next = withFront(text, "status", status);
+  if ((status === "draft" || status === "review") && frontText(next, "approved_by") !== null) next = withFront(next, "approved_by", "null");
+  return next;
+}
+
+/** The owner's approval: status approved and `approved_by: owner, <date>`. */
+export function approveSpec(text: string, date: string): { ok: true; text: string } | { ok: false; message: string } {
+  const parsed = parseSpec("spec.md", text);
+  if (parsed.questions.length > 0) {
+    return { ok: false, message: parsed.questions.length === 1 ? "1 open question or dependency is still open. Resolve it first." : `${parsed.questions.length} open questions or dependencies are still open. Resolve them first.` };
+  }
+  return { ok: true, text: withFront(withFront(text, "status", "approved"), "approved_by", `owner, ${date}`) };
+}

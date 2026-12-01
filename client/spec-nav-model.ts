@@ -30,7 +30,7 @@ export function working(projects: readonly SpecProject[]): NavItem[] {
 export type StatusCounts = Record<SpecStatus, number>;
 
 export function counts(specs: readonly SpecEntry[]): StatusCounts {
-  const out: StatusCounts = { draft: 0, ready: 0, implementing: 0, review: 0, done: 0, superseded: 0 };
+  const out: StatusCounts = { draft: 0, review: 0, approved: 0, implementing: 0, done: 0, cancelled: 0 };
   for (const spec of specs) out[spec.status] += 1;
   return out;
 }

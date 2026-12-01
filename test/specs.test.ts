@@ -2,7 +2,8 @@ import { mkdtemp, readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildProjectSpecs, parseSpec, storyTitle, withStatus, type SpecInput } from "../server/specs/model";
+import { approveSpec, buildProjectSpecs, parseSpec, resolveQuestions, storyTitle, withStatus, type SpecInput } from "../server/specs/model";
+import { readFrontMatter } from "../server/queue/plan";
 import { createSpecs } from "../server/specs/specs";
 import type { QueueSnapshot } from "../shared/queue";
 
@@ -42,7 +43,7 @@ describe("parseSpec", () => {
     const spec = parseSpec("07-billing.md", BILLING);
     expect(spec.num).toBe("07");
     expect(spec.title).toBe("Billing and invoices");
-    expect(spec.fileStatus).toBe("ready");
+    expect(spec.fileStatus).toBe("approved");
     expect(spec.after).toEqual(["06"]);
     expect(spec.prs).toEqual(["51", "https://github.com/o/r/pull/52"]);
     expect(spec.goal).toBe("Customers get an invoice for every paid order, with tax per region.");
@@ -51,12 +52,12 @@ describe("parseSpec", () => {
     expect(spec.problems).toEqual([]);
   });
 
-  it("treats no status as ready, maps synonyms and flags unknown words", () => {
-    expect(parseSpec("a.md", "# A\n").fileStatus).toBe("ready");
+  it("treats no status as draft, maps synonyms and flags unknown words", () => {
+    expect(parseSpec("a.md", "# A\n").fileStatus).toBe("draft");
     expect(parseSpec("a.md", "---\nstatus: wip\n---\n").fileStatus).toBe("draft");
     expect(parseSpec("a.md", "---\nstatus: shipped\n---\n").fileStatus).toBe("done");
     const odd = parseSpec("a.md", "---\nstatus: someday\n---\n");
-    expect(odd.fileStatus).toBe("ready");
+    expect(odd.fileStatus).toBe("draft");
     expect(odd.problems[0]).toContain("someday");
   });
 
@@ -101,7 +102,7 @@ describe("buildProjectSpecs", () => {
     expect(by("06").problems.join(" ")).toContain("Waits for itself");
   });
 
-  it("moves a draft or ready spec on with its task, and keeps what the file says otherwise", () => {
+  it("moves a spec not yet built on with its task, and keeps what the file says otherwise", () => {
     const specs = buildProjectSpecs("p", [input("01-a.md", "---\nstatus: draft\n---\n"), input("02-b.md", "---\nstatus: done\n---\n"), input("03-c.md", "# C")], (relative) =>
       relative.endsWith("01-a.md")
         ? { stage: "pr", since: 5, agentId: "ag", prUrl: "https://github.com/o/r/pull/9" }
@@ -109,7 +110,8 @@ describe("buildProjectSpecs", () => {
           ? { stage: "merged", since: 5, agentId: "ag2", prUrl: null }
           : { stage: "running", since: 1, agentId: "x", prUrl: null },
     );
-    expect(specs[0]?.status).toBe("review");
+    // The spec's own "review" is the owner reading it; a PR is a stage of implementing.
+    expect(specs[0]?.status).toBe("implementing");
     expect(specs[0]?.stage).toBe("pr");
     expect(specs[0]?.prs).toEqual([{ label: "#9", url: "https://github.com/o/r/pull/9", merged: false }]);
     expect(specs[1]?.status).toBe("done");
@@ -120,8 +122,8 @@ describe("buildProjectSpecs", () => {
 describe("SPEC-AANN names and lifecycle statuses", () => {
   it("reads all six statuses and their common spellings", () => {
     const status = (word: string) => parseSpec("a.md", `---\nstatus: ${word}\n---\n`).fileStatus;
-    expect(["draft", "ready", "implementing", "review", "done", "superseded"].map(status)).toEqual(["draft", "ready", "implementing", "review", "done", "superseded"]);
-    expect([status("in-progress"), status("in review"), status("superseeded"), status("Implemented")]).toEqual(["implementing", "review", "superseded", "done"]);
+    expect(["draft", "review", "approved", "implementing", "done", "cancelled"].map(status)).toEqual(["draft", "review", "approved", "implementing", "done", "cancelled"]);
+    expect([status("in-progress"), status("in review"), status("superseded"), status("Implemented"), status("ready"), status("canceled")]).toEqual(["implementing", "review", "cancelled", "done", "approved", "cancelled"]);
     expect(parseSpec("a.md", "---\nstatus: implementing\n---\n").problems).toEqual([]);
   });
 
@@ -156,7 +158,7 @@ describe("edits", () => {
   it("sets the status line and keeps everything else", () => {
     expect(withStatus("---\ntitle: X\nstatus: ready\nafter: 01\n---\nBody\n", "done")).toBe("---\ntitle: X\nstatus: done\nafter: 01\n---\nBody\n");
     expect(withStatus("---\ntitle: X\nafter: 01\n---\nBody\n", "draft")).toBe("---\ntitle: X\nstatus: draft\nafter: 01\n---\nBody\n");
-    expect(withStatus("# Plain\n", "ready")).toBe("---\nstatus: ready\n---\n# Plain\n");
+    expect(withStatus("# Plain\n", "review")).toBe("---\nstatus: review\n---\n# Plain\n");
     expect(withStatus("---\r\ntitle: X\r\n---\r\nB", "done")).toBe("---\r\ntitle: X\r\nstatus: done\r\n---\r\nB");
   });
 });
@@ -196,5 +198,171 @@ describe("specs service files", () => {
     expect((await service.save("p1", "docs/specs/01-a.md", "# changed\n", read.editedAt)).ok).toBe(true);
     off();
     service.stop();
+  });
+});
+
+const TEMPLATE = `---
+id: SPEC-1205
+title: Card labels
+status: review
+approved_by: null       # set only on the owner's word: "owner, YYYY-MM-DD"
+brief: docs/briefs/labels.md
+design: []
+design_approved: null
+contract: null
+design_system: DESIGN.md
+prd: null
+---
+
+# SPEC-1205: Card labels
+
+## Problem and outcome
+
+<!-- Who has the problem, and what is true when this ships. -->
+
+Board members can't tell cards apart at a glance.
+
+When this ships, every card shows its labels.
+
+## Scope and non-goals
+
+- In: labels on cards
+- Out: label analytics
+
+## User stories
+
+<!-- One row per story. -->
+
+| ID | As a | I want | So that |
+| --- | --- | --- | --- |
+| US-01 | board member | to add a label to a card | I can sort work by kind |
+| US-02 | board admin | to rename a label | names stay current |
+| US-03 | viewer | to filter by label | I see only my work |
+|  |  |  |  |
+
+## Functional requirements and business rules
+
+### FR-01: Add a label
+
+Serves: US-01.
+
+Members and admins may add up to 10 labels per card. An 11th is refused with a message.
+
+### FR-02: Rename a label
+
+Serves: US-02.
+
+Only admins rename.
+
+## Logical data and integration contracts
+
+| Data or integration | States, invariants and promises | Owner |
+| --- | --- | --- |
+| Label | name unique per board | Boards |
+
+## UI Design
+
+### UI-01: Label picker
+
+No mockup yet. /flow:design draws it.
+
+### UI-02: Card chip
+
+Chips show the label colour and name.
+
+## Acceptance criteria and validation
+
+| ID | Criterion | Covers | How it is proven |
+| --- | --- | --- | --- |
+| AC-01 | Adding an 11th label shows "Cards take 10 labels" | FR-01 | e2e test labels.spec.ts |
+| AC-02 | Rename shows the new name on every card | FR-02 |  |
+
+## Risks and rollback
+
+- Feature flag labels.v1; turn off to roll back.
+
+## Open questions and dependencies
+
+| ID | Question or dependency | Status | Resolution |
+| --- | --- | --- | --- |
+| O1 | Colour per label or per board? | open | Recommended: per label — matches the mockups. Option: per board. |
+| O2 | Needs SPEC-1102 feature flags | open |  |
+| O3 | Max label length? | resolved | 24 characters (2026-11-30) |
+`;
+
+describe("Ren's spec template", () => {
+  it("reads front matter links, the US table, FR and UI blocks, the AC table and the open rows", () => {
+    const spec = parseSpec("SPEC-1205-labels.md", TEMPLATE);
+    expect(spec.template).toBe(true);
+    expect(spec.fileStatus).toBe("review");
+    expect(spec.problems).toEqual([]);
+    expect(spec.meta).toMatchObject({ specId: "SPEC-1205", approvedBy: null, brief: "docs/briefs/labels.md", design: [], designApproved: null, contract: null, prd: null, designSystem: "DESIGN.md" });
+    expect(spec.title).toBe("Card labels");
+    expect(spec.goal).toBe("Board members can't tell cards apart at a glance.\n\nWhen this ships, every card shows its labels.");
+    expect(spec.storyIds).toEqual(["US-01", "US-02", "US-03"]);
+    expect(spec.stories[0]).toBe("As a board member, I want to add a label to a card, so that I can sort work by kind");
+    expect(spec.requirements.map((fr) => [fr.id, fr.title, fr.serves])).toEqual([
+      ["FR-01", "Add a label", ["US-01"]],
+      ["FR-02", "Rename a label", ["US-02"]],
+    ]);
+    expect(spec.requirements[0]?.text).toContain("An 11th is refused");
+    expect(spec.surfaces.map((ui) => [ui.id, ui.mockup])).toEqual([
+      ["UI-01", false],
+      ["UI-02", true],
+    ]);
+    expect(spec.acceptIds).toEqual(["AC-01", "AC-02"]);
+    expect(spec.acceptCovers).toEqual([["FR-01"], ["FR-02"]]);
+    expect(spec.acceptProof).toEqual(["e2e test labels.spec.ts", null]);
+    expect(spec.questions.map((q) => [q.id, q.dependency, q.options, q.recommended, q.reason])).toEqual([
+      ["O1", false, ["per label", "per board"], 0, "matches the mockups"],
+      ["O2", true, [], null, null],
+    ]);
+    expect(spec.decisions).toEqual(["O3: Max label length? → 24 characters (2026-11-30)"]);
+    expect(spec.extras.map((extra) => extra.title)).toEqual(["Scope and non-goals", "Logical data and integration contracts", "Risks and rollback"]);
+  });
+
+  it("hints from the ids: unserved stories, uncovered FRs, missing proof and open rows", () => {
+    const [spec] = buildProjectSpecs("p", [input("SPEC-1205-labels.md", TEMPLATE)], () => null);
+    const texts = spec?.hints.map((hint) => `${hint.target}|${hint.kind}|${hint.text}`) ?? [];
+    expect(texts).toContain("story:2|unserved|US-03 isn't served by any FR or covered by an AC.");
+    expect(texts).toContain("accept:1|proof|AC-02 doesn't say how it is proven.");
+    expect(texts).toContain("ui:0|empty|UI-01 has no mockup yet.");
+    expect(texts).toContain("null|questions|2 open questions are still open. The owner approves only when every row is resolved.");
+    expect(texts.some((text) => text.includes("No AC covers"))).toBe(false);
+  });
+
+  it("takes the order from SPEC refs in the open questions table, not after:", () => {
+    expect(readFrontMatter(TEMPLATE).after).toEqual(["SPEC-1102"]);
+    expect(readFrontMatter(TEMPLATE.replace("id: SPEC-1205", "id: SPEC-1205\nafter: none")).after).toEqual([]);
+    expect(readFrontMatter("---\nid: SPEC-1\n---\n# X\n").after).toBeNull();
+    const specs = buildProjectSpecs("p", [input("SPEC-1102-flags.md", "# Flags\n"), input("SPEC-1205-labels.md", TEMPLATE)], () => null);
+    expect(specs[1]?.waitsFor).toEqual(["p:docs/specs/SPEC-1102-flags.md"]);
+  });
+
+  it("resolves a row in place: Status resolved, answer in Resolution", () => {
+    const next = resolveQuestions(TEMPLATE, [{ questionId: "O1", answer: "per label", note: "a | b" }], "2026-12-01") as string;
+    expect(next).toContain("| O1 | Colour per label or per board? | resolved | per label. a \\| b (2026-12-01) |");
+    expect(next).toContain("| O2 | Needs SPEC-1102 feature flags | open |  |");
+    expect(next).not.toContain("## Decisions");
+    expect(parseSpec("x.md", next).questions.map((q) => q.id)).toEqual(["O2"]);
+    expect(resolveQuestions(TEMPLATE, [{ questionId: "O3", answer: "x", note: "" }], "2026-12-01")).toBeNull();
+  });
+
+  it("approves only with no open rows, and going back clears approved_by", () => {
+    expect(approveSpec(TEMPLATE, "2026-12-01")).toMatchObject({ ok: false });
+    const resolved = resolveQuestions(TEMPLATE, [
+      { questionId: "O1", answer: "per label", note: "" },
+      { questionId: "O2", answer: "SPEC-1102 ships first", note: "" },
+    ], "2026-12-01") as string;
+    const result = approveSpec(resolved, "2026-12-01");
+    expect(result.ok).toBe(true);
+    const approved = (result as { text: string }).text;
+    expect(approved).toContain("status: approved\n");
+    expect(approved).toContain("approved_by: owner, 2026-12-01       # set only on the owner's word");
+    expect(parseSpec("x.md", approved).meta.approvedBy).toBe("owner, 2026-12-01");
+    const back = withStatus(approved, "review");
+    expect(back).toContain("approved_by: null");
+    expect(withStatus(approved, "implementing")).toContain("approved_by: owner, 2026-12-01");
+    expect(parseSpec("x.md", TEMPLATE.replace("status: review", "status: approved")).problems.join(" ")).toContain("approved_by is empty");
   });
 });

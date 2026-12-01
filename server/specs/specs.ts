@@ -18,7 +18,7 @@ import type { QuestionAnswer, SpecEntry, SpecFileStatus, SpecProject, SpecStage,
 import type { PluginLogger as Logger } from "../log";
 import type { CatalogService, Project } from "../queue/catalog";
 import type { StateStore } from "../state/store";
-import { type SpecInput, type SpecWork, buildProjectSpecs, resolveQuestions, slimSpec, withStatus } from "./model";
+import { type SpecInput, type SpecWork, approveSpec, buildProjectSpecs, resolveQuestions, slimSpec, withStatus } from "./model";
 
 export const SPEC_FOLDERS = ["docs/specs", "specs"] as const;
 const MAX_FILES = 1000;
@@ -38,6 +38,8 @@ export interface SpecsService {
   save(projectId: string, relative: string, text: string, editedAt: number): Promise<Result>;
   /** Moves answered open questions to Decisions. Refused when the file changed since `editedAt`. */
   resolve(projectId: string, relative: string, editedAt: number, answers: readonly QuestionAnswer[]): Promise<Result>;
+  /** The owner's approval. Refused while a row is open or when the file changed since `editedAt`. */
+  approve(projectId: string, relative: string, editedAt: number): Promise<Result>;
   /** The spec as last read, with its project's folder on disk. */
   find(key: string): { spec: SpecEntry; projectPath: string; projectName: string } | null;
   stop(): void;
@@ -342,6 +344,7 @@ export function createSpecs(deps: {
       return { ok: true, message: "", text, editedAt: Math.round(info.mtimeMs) };
     },
     async setStatus(projectId, relative, status) {
+      if (status === "approved") return { ok: false, message: "Approve the spec from Review spec, so approved_by records it." };
       const found = await locate(projectId, relative);
       if (typeof found === "string") return { ok: false, message: found };
       try {
@@ -383,9 +386,27 @@ export function createSpecs(deps: {
         await writeAtomic(found.file, next);
         log.info("specs", "Resolved open questions", { file: found.file, count: answers.length });
         await rereadProject(projectId);
-        return { ok: true, message: `Wrote ${answers.length === 1 ? "1 decision" : `${answers.length} decisions`} to the spec. Not committed.` };
+        return { ok: true, message: `Resolved ${answers.length === 1 ? "1 question" : `${answers.length} questions`} in the spec. Not committed.` };
       } catch (caught) {
         log.error("specs", "Could not resolve questions", caught);
+        return { ok: false, message: `Could not write the spec: ${message(caught)}` };
+      }
+    },
+    async approve(projectId, relative, editedAt) {
+      const found = await locate(projectId, relative);
+      if (typeof found === "string") return { ok: false, message: found };
+      try {
+        const info = await stat(found.file);
+        if (Math.round(info.mtimeMs) !== editedAt) return { ok: false, message: "The spec changed on disk since you reviewed it. Review it again." };
+        const text = await readFile(found.file, "utf8");
+        const result = approveSpec(text, new Date().toISOString().slice(0, 10));
+        if (!result.ok) return result;
+        await writeAtomic(found.file, result.text);
+        log.info("specs", "Owner approved spec", { file: found.file });
+        await rereadProject(projectId);
+        return { ok: true, message: "Approved. approved_by is set. Not committed." };
+      } catch (caught) {
+        log.error("specs", "Could not approve the spec", caught);
         return { ok: false, message: `Could not write the spec: ${message(caught)}` };
       }
     },

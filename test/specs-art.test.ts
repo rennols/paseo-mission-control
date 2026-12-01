@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { MAP_NODE, layoutMap, mapEdgesSvg, specGlyphSvg, storyDotsSvg, warnSvg, type SpecPalette } from "../client/specs-art";
 
-const P: SpecPalette = { draft: "#999", ready: "#111", implementing: "#0a0", review: "#a80", done: "#0b0", superseded: "#777", warn: "#c80", line: "#ddd", doneLine: "#8c8", bg: "#fff", onFill: "#fff" };
+const P: SpecPalette = { draft: "#999", approved: "#111", implementing: "#0a0", review: "#a80", done: "#0b0", cancelled: "#777", warn: "#c80", line: "#ddd", doneLine: "#8c8", bg: "#fff", onFill: "#fff" };
 
 describe("specs art", () => {
   it("draws a distinct shape per status", () => {
-    const shapes = (["draft", "ready", "implementing", "review", "done", "superseded"] as const).map((status) => specGlyphSvg(P, status, 16));
+    const shapes = (["draft", "approved", "implementing", "review", "done", "cancelled"] as const).map((status) => specGlyphSvg(P, status, 16));
     expect(new Set(shapes).size).toBe(6);
     expect(shapes[0]).toContain("stroke-dasharray");
     expect(shapes[4]).toContain("<path");
@@ -13,8 +13,8 @@ describe("specs art", () => {
   });
 
   it("caps story dots at 8", () => {
-    const eight = storyDotsSvg(P, 8, "ready");
-    expect(storyDotsSvg(P, 20, "ready").width).toBe(eight.width);
+    const eight = storyDotsSvg(P, 8, "approved");
+    expect(storyDotsSvg(P, 20, "approved").width).toBe(eight.width);
     expect(storyDotsSvg(P, 3, "done").svg.match(/<circle/g)?.length).toBe(3);
   });
 

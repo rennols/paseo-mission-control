@@ -11,6 +11,7 @@ import {
   specProposalAccept,
   specProposalDiscard,
   specRead,
+  specApprove,
   specResolveQuestions,
   specReviewUpdate,
   specReviewsWatch,
@@ -346,6 +347,10 @@ export default function contribute(server: PluginServerContext) {
     paseo.capture(api);
     const found = specs.find(input.key);
     return found ? { ok: true, message: "", spec: found.spec } : { ok: false, message: "That spec is not on this host any more.", spec: null };
+  });
+  paseo.handle(specApprove, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specs.approve(input.projectId, input.path, input.editedAt);
   });
   paseo.handle(specResolveQuestions, async (input, { paseo: api }) => {
     paseo.capture(api);

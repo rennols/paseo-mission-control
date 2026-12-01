@@ -23,11 +23,11 @@ export function specPalette(theme: PluginTheme): SpecPalette {
   const c = theme.colors;
   return {
     draft: c.foregroundMuted,
-    ready: c.foreground,
+    approved: c.foreground,
     implementing: c.accent,
     review: c.statusWarning,
     done: c.statusSuccess,
-    superseded: c.foregroundMuted,
+    cancelled: c.foregroundMuted,
     warn: c.statusWarning,
     line: c.border,
     doneLine: tint(c.statusSuccess, 0.6),
@@ -202,4 +202,98 @@ export function TextButton({
       {children}
     </Pressable>
   );
+}
+
+/** A small id or reference chip: "US-01", "FR-02", "covers FR-01". */
+export function IdChip({ theme, id, tone = "plain" }: { theme: PluginTheme; id: string; tone?: "plain" | "strong" | "warn" }) {
+  const c = theme.colors;
+  const color = tone === "warn" ? c.statusWarning : tone === "strong" ? c.foreground : c.foregroundMuted;
+  return (
+    <View style={{ height: 19, paddingHorizontal: 6, borderRadius: 5, justifyContent: "center", borderWidth: 1, borderColor: tone === "warn" ? tint(c.statusWarning, 0.45) : c.border, backgroundColor: tone === "strong" ? c.surface2 : "transparent" }}>
+      <Text style={{ color, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{id}</Text>
+    </View>
+  );
+}
+
+const plain = (text: string) =>
+  text
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, "$1$2")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\\\|/g, "|")
+    .trim();
+
+function splitRow(line: string): string[] {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((cell) => plain(cell));
+}
+
+/**
+ * A spec section's own Markdown, read only: paragraphs, bullets and tables as rows. Enough for the
+ * template's Scope, Data and Risks sections; the file is the source, open Edit for the rest.
+ */
+export function MarkdownBlock({ theme, lines, compact }: { theme: PluginTheme; lines: readonly string[]; compact: boolean }) {
+  const c = theme.colors;
+  const out: ReactNode[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i] ?? "";
+    if (/^\s*\|/.test(line) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] ?? "")) {
+      const header = splitRow(line);
+      const rows: string[][] = [];
+      i += 2;
+      while (i < lines.length && /^\s*\|/.test(lines[i] ?? "")) rows.push(splitRow(lines[i++] as string));
+      out.push(
+        <View key={`t${i}`} style={{ borderWidth: 1, borderColor: c.border, borderRadius: 9, overflow: "hidden" }}>
+          {compact ? null : (
+            <View style={{ flexDirection: "row", backgroundColor: c.surface1, borderBottomWidth: 1, borderBottomColor: c.border }}>
+              {header.map((cell, n) => (
+                <Text key={n} style={{ flex: 1, padding: 8, color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>
+                  {cell}
+                </Text>
+              ))}
+            </View>
+          )}
+          {rows.map((row, r) => (
+            <View key={r} style={{ flexDirection: compact ? "column" : "row", borderTopWidth: r === 0 ? 0 : 1, borderTopColor: c.border, padding: compact ? 8 : 0, gap: compact ? 3 : 0 }}>
+              {header.map((name, n) =>
+                compact ? (
+                  <Text key={n} style={{ color: n === 0 ? c.foreground : c.foregroundMuted, fontSize: 13, lineHeight: 18, fontWeight: n === 0 ? "600" : "400" }}>
+                    {n === 0 ? row[n] : `${name}: ${row[n] ?? ""}`}
+                  </Text>
+                ) : (
+                  <Text key={n} style={{ flex: 1, paddingHorizontal: 10, paddingVertical: 9, color: c.foreground, fontSize: 13.5, lineHeight: 19 }}>
+                    {row[n] ?? ""}
+                  </Text>
+                ),
+              )}
+            </View>
+          ))}
+        </View>,
+      );
+      continue;
+    }
+    if (line.trim() === "") {
+      i += 1;
+      continue;
+    }
+    const heading = /^#{3,6}\s+(.+)$/.exec(line);
+    const bullet = /^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+)$/.exec(line);
+    if (heading) out.push(<Text key={`h${i}`} style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600", marginTop: 4 }}>{plain(heading[1] ?? "")}</Text>);
+    else if (bullet) {
+      out.push(
+        <View key={`b${i}`} style={{ flexDirection: "row", gap: 8, paddingLeft: Math.min(4, Math.floor((bullet[1] ?? "").length / 2)) * 14 }}>
+          <View style={{ width: 4, height: 4, borderRadius: 2, marginTop: 10, backgroundColor: c.foregroundMuted }} />
+          <Text style={{ flex: 1, color: c.foreground, fontSize: 15, lineHeight: 24 }}>{plain(bullet[2] ?? "")}</Text>
+        </View>,
+      );
+    } else out.push(<Text key={`p${i}`} style={{ color: c.foreground, fontSize: 15, lineHeight: 24 }}>{plain(line)}</Text>);
+    i += 1;
+  }
+  return <View style={{ gap: 6 }}>{out}</View>;
+}
+
+/** The template's extra sections by kind. */
+export function extraFor(spec: { extras: { title: string; lines: string[] }[] }, kind: "scope" | "data" | "risks"): { title: string; lines: string[] } | null {
+  const test = kind === "scope" ? /scope|non-goals/i : kind === "data" ? /data|integration/i : /risk|rollback/i;
+  return spec.extras.find((extra) => test.test(extra.title)) ?? null;
 }
