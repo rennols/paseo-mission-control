@@ -81,7 +81,7 @@ export function storyDotsSvg(palette: SpecPalette, count: number, status: SpecSt
 // Map
 // ---------------------------------------------------------------------------------------------
 
-export const MAP_NODE = { W: 184, H: 44, gapX: 52, gapY: 14 } as const;
+export const MAP_NODE = { W: 212, H: 44, gapX: 52, gapY: 14 } as const;
 
 export interface MapNode {
   key: string;

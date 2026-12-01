@@ -217,7 +217,7 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
 
   const toolbar = (
     <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4, paddingHorizontal: pad, paddingTop: compact ? 10 : 14, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: c.border }}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ gap: 4, alignItems: "center" }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={compact ? { flexBasis: "100%", flexGrow: 0 } : { flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ gap: 4, alignItems: "center" }}>
         <Chip theme={theme} on={project === null} onPress={() => setProject(null)} label="All projects">
           <Text style={{ color: project === null ? c.foreground : c.foregroundMuted, fontSize: FONT.body, fontWeight: project === null ? "600" : "500" }}>All projects</Text>
         </Chip>
@@ -243,8 +243,8 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
           </Chip>
         ) : null}
       </ScrollView>
-      <View style={{ flex: 1, minWidth: 8 }} />
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 30, minWidth: compact ? 140 : 200, flexShrink: 1, borderWidth: 1, borderColor: c.border, borderRadius: 8, paddingHorizontal: 9 }}>
+      {compact ? null : <View style={{ flex: 1, minWidth: 8 }} />}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 30, minWidth: compact ? 0 : 200, flexBasis: compact ? 0 : "auto", flexShrink: 1, flexGrow: compact ? 1 : 0, borderWidth: 1, borderColor: c.border, borderRadius: 8, paddingHorizontal: 9 }}>
         <LineIcon name="search" size={14} color={c.foregroundMuted} />
         <RNTextInput
           accessibilityLabel="Find a spec"
