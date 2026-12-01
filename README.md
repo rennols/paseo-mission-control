@@ -26,7 +26,7 @@ with plugin rows would break Paseo's own folding.
 | `server/live/` | Daemon subprocess | Agent registry, lanes, host directories, the snapshot feed. |
 | `server/queue/` | Daemon subprocess | Task queue, slot rules, dispatcher, unattended stop, Add task catalog, plans (spec folders with dependencies). |
 | `server/report/` | Daemon subprocess | Overnight report: window and per-run rules, built from stored state only. |
-| `server/inbox/` | Daemon subprocess | Review inbox: read-only git review, commit/push/`gh pr create` on click. |
+| `server/inbox/` | Daemon subprocess | Review inbox: read-only git review, one file's diff on click, commit/push/`gh pr create` on click. |
 | `server/office/` | Daemon subprocess | Office tab: follows working agents' live timelines for the now line and in-agent subagents. |
 | `server/radar/` | Daemon subprocess | Collision radar: compares agents' turn snapshots per repo, read-only git. |
 | `server/chat/` | Daemon subprocess | Turn summaries: git snapshots per turn, checks read from the agent's own commands. |

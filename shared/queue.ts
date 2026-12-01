@@ -281,6 +281,8 @@ export const ChangedFileSchema = z.object({
   added: z.number().nullable(),
   removed: z.number().nullable(),
   untracked: z.boolean(),
+  /** Removed from the branch. Older state files have no flag. */
+  deleted: z.boolean().default(false),
 });
 export type ChangedFile = z.output<typeof ChangedFileSchema>;
 
@@ -291,6 +293,8 @@ export const InboxItemSchema = z.object({
   title: z.string(),
   provider: z.string(),
   workspaceName: z.string(),
+  /** The Paseo project the workspace belongs to, for grouping. Null in older state and outside a project. */
+  projectName: z.string().nullable().default(null),
   branch: z.string().nullable(),
   /** What the PR targets, e.g. "main". */
   baseBranch: z.string().nullable(),
@@ -301,6 +305,8 @@ export const InboxItemSchema = z.object({
   summary: z.string().nullable(),
   /** Failed checks the agent ran in its last turn, e.g. "npm test: adds numbers". From its latest turn summary card. */
   failedChecks: z.array(z.string()),
+  /** Every check the agent ran in its last turn, passed or not, from its latest turn summary card. */
+  checks: z.array(z.object({ command: z.string(), passed: z.boolean(), line: z.string().nullable() })).default([]),
   files: z.array(ChangedFileSchema),
   linesAdded: z.number(),
   linesRemoved: z.number(),
@@ -344,6 +350,16 @@ export const sendBack = defineRpc({
   name: "inbox.send_back",
   input: z.object({ itemId: z.string(), note: z.string().trim().min(1).max(4000) }),
   output: ActionResult,
+});
+
+/**
+ * One file's diff against the base, read-only, from a click in the Review tab. Only paths in the
+ * item's own file list are accepted. New untracked files come back as all-added lines.
+ */
+export const inboxFileDiff = defineRpc({
+  name: "inbox.file.diff",
+  input: z.object({ itemId: z.string(), path: z.string().min(1).max(1000) }),
+  output: z.object({ ok: z.boolean(), message: z.string(), diff: z.string(), truncated: z.boolean() }),
 });
 
 /** Counts for the tab labels: open review items and queued tasks. */

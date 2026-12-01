@@ -100,6 +100,7 @@ export function parseNumstat(output: string): ChangedFile[] {
       added: added && /^\d+$/.test(added) ? Number(added) : null,
       removed: removed && /^\d+$/.test(removed) ? Number(removed) : null,
       untracked: false,
+      deleted: false,
     });
   }
   return files;
@@ -131,11 +132,13 @@ export async function readReview(cwd: string, preferredBase: string | null): Pro
     const uncommitted = status.length > 0;
 
     const tracked = parseNumstat(await runGit(cwd, ["diff", compare, "--numstat", "-z", "-M"]));
+    const deletedNames = new Set((await runGit(cwd, ["diff", compare, "--diff-filter=D", "--name-only", "-z"]).catch(() => "")).split("\0").filter(Boolean));
+    for (const file of tracked) file.deleted = deletedNames.has(file.path);
     const untrackedNames = (await runGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0").filter(Boolean);
     const untracked: ChangedFile[] = [];
     for (const name of untrackedNames.slice(0, MAX_FILES)) {
       const lines = await countLines(path.join(cwd, name));
-      untracked.push({ path: name, added: lines, removed: lines === null ? null : 0, untracked: true });
+      untracked.push({ path: name, added: lines, removed: lines === null ? null : 0, untracked: true, deleted: false });
     }
     const files = [...tracked, ...untracked].slice(0, MAX_FILES);
     let linesAdded = 0;
@@ -171,6 +174,37 @@ export async function readReview(cwd: string, preferredBase: string | null): Pro
   } catch {
     return null;
   }
+}
+
+const FILE_DIFF_LINES = 400;
+
+/**
+ * One file's diff against the merge base with the base branch (read-only). Untracked files are read
+ * from disk and shown as added lines. `file` must already be one of the item's changed paths.
+ */
+export async function readFileDiff(cwd: string, preferredBase: string | null, file: ChangedFile): Promise<{ diff: string; truncated: boolean }> {
+  let text: string;
+  if (file.untracked) {
+    const full = path.resolve(cwd, file.path);
+    if (!full.startsWith(path.resolve(cwd) + path.sep)) throw new Error("That path is outside the worktree.");
+    const buffer = await readFile(full);
+    if (buffer.includes(0)) return { diff: "Binary file.", truncated: false };
+    text = buffer
+      .toString("utf8")
+      .split("\n")
+      .map((line) => `+${line}`)
+      .join("\n");
+  } else {
+    const base = await resolveBase(cwd, preferredBase);
+    const mergeBase = base ? (await runGit(cwd, ["merge-base", base.ref, "HEAD"]).catch(() => "")).trim() : "";
+    const out = await runGit(cwd, ["diff", mergeBase || "HEAD", "-M", "--no-color", "--no-ext-diff", "--", file.path]);
+    // Drop the "diff --git / index / --- / +++" header: the row above already names the file.
+    const lines = out.split("\n");
+    const start = lines.findIndex((line) => line.startsWith("@@") || line.startsWith("Binary"));
+    text = start >= 0 ? lines.slice(start).join("\n") : out;
+  }
+  const lines = text.split("\n");
+  return { diff: lines.slice(0, FILE_DIFF_LINES).join("\n"), truncated: lines.length > FILE_DIFF_LINES };
 }
 
 export function hasChanges(state: ReviewState): boolean {

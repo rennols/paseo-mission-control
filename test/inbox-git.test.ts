@@ -5,7 +5,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { finalMessage } from "../server/inbox/inbox";
 import { findUrl } from "../server/inbox/publish";
-import { hasChanges, parseNumstat, readReview } from "../server/inbox/review-git";
+import { hasChanges, parseNumstat, readFileDiff, readReview } from "../server/inbox/review-git";
+import { rmSync } from "node:fs";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
@@ -52,7 +53,7 @@ describe("review git", () => {
     expect(review!.commitsAhead).toBe(1);
     expect(review!.uncommitted).toBe(true);
     const byPath = Object.fromEntries(review!.files.map((file) => [file.path, file]));
-    expect(byPath["a.txt"]).toMatchObject({ added: 2, removed: 1, untracked: false });
+    expect(byPath["a.txt"]).toMatchObject({ added: 2, removed: 1, untracked: false, deleted: false });
     expect(byPath["b.txt"]).toMatchObject({ added: 3, removed: 0 });
     expect(byPath["new.txt"]).toMatchObject({ added: 1, untracked: true });
     expect(review!.linesAdded).toBe(6);
@@ -61,13 +62,39 @@ describe("review git", () => {
   });
 });
 
+describe("deleted files and one file's diff", () => {
+  it("flags deleted files and reads one file's diff without the header", async () => {
+    const { worktree } = repoWithWorktree();
+    writeFileSync(path.join(worktree, "c.txt"), "keep\n");
+    git(worktree, "add", "c.txt");
+    git(worktree, "commit", "-qm", "add c");
+    rmSync(path.join(worktree, "a.txt"));
+    writeFileSync(path.join(worktree, "c.txt"), "keep\nmore\n");
+    writeFileSync(path.join(worktree, "fresh.txt"), "x\ny\n");
+    const review = await readReview(worktree, "main");
+    const byPath = Object.fromEntries(review!.files.map((file) => [file.path, file]));
+    expect(byPath["a.txt"]).toMatchObject({ deleted: true, removed: 2 });
+    expect(byPath["c.txt"]).toMatchObject({ deleted: false });
+
+    const tracked = await readFileDiff(worktree, "main", byPath["c.txt"]);
+    expect(tracked.diff.startsWith("@@")).toBe(true);
+    expect(tracked.diff).toContain("+more");
+    expect(tracked.diff).not.toContain("a.txt");
+
+    const fresh = await readFileDiff(worktree, "main", byPath["fresh.txt"]);
+    expect(fresh.diff.split("\n").slice(0, 2)).toEqual(["+x", "+y"]);
+
+    await expect(readFileDiff(worktree, "main", { path: "../outside.txt", added: 1, removed: 0, untracked: true, deleted: false })).rejects.toThrow(/outside/);
+  });
+});
+
 describe("parsing", () => {
   it("reads numstat with renames and binary files", () => {
     const out = ["3\t1\tsrc/a.ts", "-\t-\timg.png", "0\t0\t", "old/name.ts", "new/name.ts", ""].join("\0");
     expect(parseNumstat(out)).toEqual([
-      { path: "src/a.ts", added: 3, removed: 1, untracked: false },
-      { path: "img.png", added: null, removed: null, untracked: false },
-      { path: "new/name.ts", added: 0, removed: 0, untracked: false },
+      { path: "src/a.ts", added: 3, removed: 1, untracked: false, deleted: false },
+      { path: "img.png", added: null, removed: null, untracked: false, deleted: false },
+      { path: "new/name.ts", added: 0, removed: 0, untracked: false, deleted: false },
     ]);
   });
 
