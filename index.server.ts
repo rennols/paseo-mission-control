@@ -3,7 +3,22 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { DEFAULT_CHAT_SETTINGS, chatSettings, chatSettingsWatch, type ChatSettings } from "./shared/chat";
 import { dismissNeed, extendTime, liveWatch, needsCountWatch, respondPermission, rowBadgesWatch, sendHint } from "./shared/live";
 import { overnightReportWatch } from "./shared/report";
-import { specRead, specSave, specSetStatus, specsWatch } from "./shared/specs";
+import {
+  specAsk,
+  specDetail,
+  specChatSend,
+  specChatWatch,
+  specProposalAccept,
+  specProposalDiscard,
+  specRead,
+  specResolveQuestions,
+  specReviewUpdate,
+  specReviewsWatch,
+  specSave,
+  specSendComments,
+  specSetStatus,
+  specsWatch,
+} from "./shared/specs";
 import {
   addPlan,
   addTask,
@@ -51,6 +66,8 @@ import { createTaskQueue } from "./server/queue/queue";
 import { createWorkFeed } from "./server/queue/work-feed";
 import { resolveStateDirectory } from "./server/paths";
 import { createRadar } from "./server/radar/radar";
+import { createSpecChat } from "./server/specs/agent";
+import { createReviews } from "./server/specs/review";
 import { createSpecs } from "./server/specs/specs";
 import { openStateStore } from "./server/state/store";
 import { createWatchdog } from "./server/watchdog/watchdog";
@@ -178,6 +195,10 @@ export default function contribute(server: PluginServerContext) {
   const specs = createSpecs({ catalog, queueSnapshot: () => queue.snapshot(hosts.self().label), store, hostLabel: () => hosts.self().label, log });
   const offQueueSpecs = queue.onChange(() => specs.workChanged());
   const offRegistrySpecs = registry.onChange(() => specs.workChanged());
+  // Specs tab chat and review: one agent per spec, your review kept in the state file.
+  const reviews = createReviews(store, log);
+  const specChat = createSpecChat({ specs, reviews, catalog, registry, store, log });
+  const offRegistryChat = registry.onChange(() => specChat.agentsChanged());
 
   // The SDK arrives with the first hook, RPC or subscription (Paseo 0.17.4 doesn't give it to the
   // entry function). Everything that needs it starts then.
@@ -321,6 +342,49 @@ export default function contribute(server: PluginServerContext) {
     paseo.capture(api);
     return specs.save(input.projectId, input.path, input.text, input.editedAt);
   });
+  paseo.handle(specDetail, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    const found = specs.find(input.key);
+    return found ? { ok: true, message: "", spec: found.spec } : { ok: false, message: "That spec is not on this host any more.", spec: null };
+  });
+  paseo.handle(specResolveQuestions, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specs.resolve(input.projectId, input.path, input.editedAt, input.answers);
+  });
+  paseo.handle(specReviewsWatch, (_input, { paseo: api, push, signal }) => {
+    paseo.capture(api);
+    const remove = reviews.addWatcher((all) => push({ reviews: all }));
+    signal.addEventListener("abort", remove, { once: true });
+  });
+  paseo.handle(specReviewUpdate, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return reviews.update(input.key, input.patch);
+  });
+  paseo.handle(specChatWatch, (input, { paseo: api, push, signal }) => {
+    paseo.capture(api);
+    const remove = specChat.watch(api, input.key, input.who, push);
+    signal.addEventListener("abort", remove, { once: true });
+  });
+  paseo.handle(specChatSend, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specChat.send(api, input.key, input.who, input.text);
+  });
+  paseo.handle(specAsk, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specChat.ask(api, input.key, input.ask);
+  });
+  paseo.handle(specSendComments, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specChat.sendComments(api, input.key);
+  });
+  paseo.handle(specProposalAccept, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specChat.accept(input.key, input.proposalId, input.editedAt);
+  });
+  paseo.handle(specProposalDiscard, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specChat.discard(input.key, input.proposalId);
+  });
   paseo.handle(inboxFileDiff, async (input) => inbox.fileDiff(input));
   paseo.handle(inboxMarkViewed, async (input) => inbox.markViewed(input));
   paseo.handle(inboxComment, async (input) => inbox.comment(input));
@@ -333,6 +397,8 @@ export default function contribute(server: PluginServerContext) {
 
   return async () => {
     queue.stop();
+    specChat.stop();
+    offRegistryChat();
     specs.stop();
     offQueueSpecs();
     offRegistrySpecs();
