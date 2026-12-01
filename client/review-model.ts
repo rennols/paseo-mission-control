@@ -144,3 +144,62 @@ export function shortAge(ms: number): string {
   if (hours < 24) return `${hours}h`;
   return `${Math.floor(hours / 24)}d`;
 }
+
+/** One row of a parsed diff, with line numbers in the old and new file. */
+export interface DiffRow {
+  kind: "hunk" | "ctx" | "add" | "del" | "note";
+  old: number | null;
+  new: number | null;
+  text: string;
+}
+
+/**
+ * Parses one file's unified diff (from `inbox.file.diff`, header already stripped) into rows with
+ * line numbers. A new untracked file comes as bare `+` lines with no hunk header: it counts from 1.
+ */
+export function parseDiff(text: string): DiffRow[] {
+  const rows: DiffRow[] = [];
+  const lines = text.split("\n");
+  // A trailing newline leaves one empty line (or a lone "+" for a new file): not part of the file.
+  while (lines.length > 0 && (lines[lines.length - 1] === "" || (lines[lines.length - 1] === "+" && !text.startsWith("@@")))) lines.pop();
+  let oldLine = 1;
+  let newLine = 1;
+  for (const line of lines) {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/.exec(line);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      rows.push({ kind: "hunk", old: null, new: null, text: hunk[3] ? `@@ ${hunk[3]}` : line });
+    } else if (line.startsWith("+")) rows.push({ kind: "add", old: null, new: newLine++, text: line.slice(1) });
+    else if (line.startsWith("-")) rows.push({ kind: "del", old: oldLine++, new: null, text: line.slice(1) });
+    else if (line.startsWith(" ")) rows.push({ kind: "ctx", old: oldLine++, new: newLine++, text: line.slice(1) });
+    else rows.push({ kind: "note", old: null, new: null, text: line.replace(/^\\ /, "") });
+  }
+  return rows;
+}
+
+/** The line a comment on this row attaches to: new-file numbers, or old ones for a removed line. */
+export function rowAnchor(row: DiffRow): { line: number; side: "new" | "old" } | null {
+  if (row.kind === "del" && row.old !== null) return { line: row.old, side: "old" };
+  if ((row.kind === "add" || row.kind === "ctx") && row.new !== null) return { line: row.new, side: "new" };
+  return null;
+}
+
+/** The file to show after `path`: the next one not yet viewed, wrapping around; null when all are viewed. */
+export function nextUnviewed(paths: readonly string[], viewed: ReadonlySet<string>, path: string | null): string | null {
+  const start = path ? paths.indexOf(path) : -1;
+  for (let step = 1; step <= paths.length; step += 1) {
+    const candidate = paths[(start + step + paths.length) % paths.length];
+    if (!viewed.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** The prefilled note for a Not ready item's one-click fix. It goes into the note box; nothing is sent. */
+export function fixNote(item: Pick<InboxItem, "blockers">): string {
+  const failed = item.blockers.filter((blocker) => blocker.kind === "check_failed");
+  if (failed.length > 0) {
+    return [`These checks failed in your last turn:`, ...failed.map((blocker) => `- ${blocker.text}`), "", "Fix them, run them again, and tell me the result."].join("\n");
+  }
+  return "You didn't run any checks. Run the project's tests and type check, fix anything that fails, and tell me what you ran.";
+}

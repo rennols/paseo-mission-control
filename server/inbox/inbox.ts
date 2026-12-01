@@ -16,6 +16,7 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { ActionResult } from "../../shared/live";
 import type { InboxItem, InboxSnapshot } from "../../shared/queue";
+import { fileSig, readiness } from "../../shared/review";
 import { LOCAL, type Registry } from "../live/registry";
 import type { PluginLogger } from "../log";
 import type { PaseoAdapter } from "../paseo/adapter";
@@ -41,6 +42,8 @@ export interface Inbox {
   openPr(input: { itemId: string; title: string }): Promise<{ ok: boolean; message: string; prUrl: string | null }>;
   sendBack(paseo: PaseoApi, input: { itemId: string; note: string }): Promise<ActionResult>;
   fileDiff(input: { itemId: string; path: string }): Promise<{ ok: boolean; message: string; diff: string; truncated: boolean }>;
+  markViewed(input: { itemId: string; path: string; viewed: boolean }): ActionResult;
+  comment(input: { itemId: string; commentId: string | null; path: string; line: number | null; side: "new" | "old"; quote: string; text: string }): ActionResult;
   onChange(listener: () => void): () => void;
   stop(): void;
 }
@@ -144,6 +147,10 @@ export function createInbox(
       commitsAhead: 0,
       diffExcerpt: "",
       diffTruncated: false,
+      viewed: [],
+      comments: [],
+      ready: true,
+      blockers: [],
       state: "open",
       prUrl: null,
       resolvedAt: null,
@@ -192,24 +199,32 @@ export function createInbox(
     }
   }
 
+  /** Waiting on a permission or a question: that is Needs you, not finished work. */
+  function waiting(item: InboxItem): boolean {
+    return registry.get(LOCAL, item.agentId)?.status === "waiting";
+  }
+
+  let seq = 0;
+
   return {
     snapshot(hostLabel) {
       prune();
       const open = items()
-        .filter((item) => item.state === "open")
+        .filter((item) => item.state === "open" && !waiting(item))
         .sort((a, b) => a.finishedAt - b.finishedAt)
         .map((item) => {
           const checks = latestChecks(item.agentId);
           const failedChecks = checks.filter((check) => !check.passed).map((check) => (check.line ? `${check.command}: ${check.line}` : check.command));
           // The project can be learned after the item was saved (older state, or the agent list loaded late).
           const projectName = item.projectName ?? registry.get(LOCAL, item.agentId)?.projectName ?? null;
-          return { ...item, projectName, checks, failedChecks };
+          return { ...item, projectName, checks, failedChecks, ...readiness(checks) };
         });
       const resolved = items().filter((item) => item.state !== "open").sort((a, b) => (b.resolvedAt ?? 0) - (a.resolvedAt ?? 0));
       return { generatedAt: now(), hostLabel, items: [...open, ...resolved] };
     },
 
-    openCount: () => items().filter((item) => item.state === "open").length,
+    /** The tab count: items ready to open a PR. Not ready ones are listed, but don't count. */
+    openCount: () => items().filter((item) => item.state === "open" && !waiting(item) && readiness(latestChecks(item.agentId)).ready).length,
 
     async recheck() {
       for (const item of items().filter((candidate) => candidate.state === "open")) {
@@ -284,6 +299,33 @@ export function createInbox(
       } catch (error) {
         return { ok: false, message: `Could not read the diff: ${error instanceof Error ? error.message : String(error)}`, diff: "", truncated: false };
       }
+    },
+
+    markViewed({ itemId, path, viewed }) {
+      const item = find(itemId);
+      const file = item?.files.find((candidate) => candidate.path === path);
+      if (!item || item.state !== "open" || !file) return { ok: false, message: "That file is no longer in the review." };
+      item.viewed = item.viewed.filter((entry) => entry.path !== path);
+      if (viewed) item.viewed.push({ path, sig: fileSig(file) });
+      changed();
+      return { ok: true, message: viewed ? "Viewed." : "Not viewed." };
+    },
+
+    comment({ itemId, commentId, path, line, side, quote, text }) {
+      const item = find(itemId);
+      if (!item || item.state !== "open") return { ok: false, message: "That item is no longer in the inbox." };
+      if (commentId && !text) {
+        item.comments = item.comments.filter((entry) => entry.id !== commentId);
+        changed();
+        return { ok: true, message: "Comment removed." };
+      }
+      if (!text) return { ok: false, message: "Write something first." };
+      if (!item.files.some((file) => file.path === path)) return { ok: false, message: "That file is no longer in the review." };
+      const existing = commentId ? item.comments.find((entry) => entry.id === commentId) : undefined;
+      if (existing) existing.text = text;
+      else item.comments.push({ id: `c${now().toString(36)}${(seq++).toString(36)}`, path, line, side, quote, text, at: now() });
+      changed();
+      return { ok: true, message: "Comment saved." };
     },
 
     onChange(listener) {

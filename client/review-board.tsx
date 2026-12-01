@@ -16,52 +16,27 @@ import { commitAndOpenPr, inboxFileDiff, sendBack, type ChangedFile, type InboxI
 import type { LineIconName } from "./line-icons";
 import { Button, FONT, LineIcon, MONO, tint } from "./parts";
 import { Avatar, Caps, SvgBox } from "./queue-board";
+import { Age, CheckGlyph, Chip, Delta, PrPanel, reviewPalette } from "./review-parts";
+import { ReviewScreen } from "./review-screen";
 import { branchDiagramSvg, branchGlyphSvg, checkSvg, type ReviewPalette } from "./review-art";
 import {
   CHECK_LABEL,
+  fixNote,
   barWidth,
   checkState,
   fileRows,
   groupByProject,
   headline,
-  isOld,
-  matchesReviewFilter,
-  prSteps,
-  shortAge,
   type CheckState,
   type FileRow,
-  type ReviewFilter,
 } from "./review-model";
 import { plainSummary } from "./ui-format";
 
 const STATES: CheckState[] = ["fail", "pass", "none"];
 
-export function reviewPalette(theme: PluginTheme): ReviewPalette {
-  const c = theme.colors;
-  return {
-    pass: c.statusSuccess,
-    fail: c.statusDanger,
-    none: c.foregroundMuted,
-    dirty: c.statusWarning,
-    fg: c.foreground,
-    muted: c.foregroundMuted,
-    line: c.border,
-    bg: c.surface1,
-    onFill: c.surface0,
-  };
-}
-
 // ---------------------------------------------------------------------------------------------
 // Small pieces
 // ---------------------------------------------------------------------------------------------
-
-function CheckGlyph({ theme, palette, state, size = 20 }: { theme: PluginTheme; palette: ReviewPalette; state: CheckState; size?: number }) {
-  return (
-    <View accessible accessibilityLabel={CHECK_LABEL[state]}>
-      <SvgBox svg={checkSvg(palette, state, size)} width={size} height={size} color={theme.colors.foreground} />
-    </View>
-  );
-}
 
 function BranchGlyph({ theme, palette, item }: { theme: PluginTheme; palette: ReviewPalette; item: InboxItem }) {
   const glyph = branchGlyphSvg(palette, item.commitsAhead, item.uncommitted);
@@ -86,37 +61,6 @@ function SizeBar({ theme, added, removed, max, numbers = true }: { theme: Plugin
         </View>
       </View>
       {numbers ? <Delta theme={theme} added={added} removed={removed} /> : null}
-    </View>
-  );
-}
-
-function Delta({ theme, added, removed }: { theme: PluginTheme; added: number | null; removed: number | null }) {
-  if (added === null) return <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.meta, fontFamily: MONO }}>binary</Text>;
-  return (
-    <Text style={{ fontSize: FONT.meta, fontFamily: MONO }} numberOfLines={1}>
-      <Text style={{ color: theme.colors.statusSuccess }}>+{added}</Text>
-      <Text style={{ color: theme.colors.statusDanger }}>{` −${removed ?? 0}`}</Text>
-    </Text>
-  );
-}
-
-/** Age with a clock; past a day an hourglass in the warning colour, so old work stands out by shape too. */
-function Age({ theme, item, now, strong = false }: { theme: PluginTheme; item: InboxItem; now: number; strong?: boolean }) {
-  const old = isOld(item, now);
-  const color = old ? theme.colors.statusWarning : theme.colors.foregroundMuted;
-  const age = shortAge(now - item.finishedAt);
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }} accessible accessibilityLabel={old ? `Waiting ${age}, over a day` : `Finished ${age} ago`}>
-      <LineIcon name={old ? "hourglass" : "clock"} size={13} color={color} />
-      <Text style={{ color, fontSize: FONT.meta, fontWeight: old || strong ? "700" : "400" }}>{age}</Text>
-    </View>
-  );
-}
-
-function Chip({ theme, children, tone }: { theme: PluginTheme; children: ReactNode; tone?: string }) {
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 28, paddingLeft: 7, paddingRight: 10, borderRadius: 999, backgroundColor: tone ? tint(tone, 0.12) : theme.colors.surface2 }}>
-      {children}
     </View>
   );
 }
@@ -262,32 +206,6 @@ function Rail({
   );
 }
 
-function FilterBar({ theme, palette, open, value, onChange }: { theme: PluginTheme; palette: ReviewPalette; open: InboxItem[]; value: ReviewFilter; onChange: (filter: ReviewFilter) => void }) {
-  const count = (filter: ReviewFilter) => open.filter((item) => matchesReviewFilter(item, filter)).length;
-  const options: ReviewFilter[] = ["all", ...STATES];
-  return (
-    <View style={{ flexDirection: "row", backgroundColor: theme.colors.surface2, borderRadius: 9, padding: 3, gap: 2 }} accessibilityRole="tablist">
-      {options.map((option) => {
-        const on = option === value;
-        const n = count(option);
-        return (
-          <Pressable
-            key={option}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: on }}
-            accessibilityLabel={option === "all" ? `All, ${n}` : `${CHECK_LABEL[option]}, ${n}`}
-            onPress={() => onChange(option)}
-            style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 9, height: 28, borderRadius: 7, backgroundColor: on ? theme.colors.surface0 : "transparent" }}
-          >
-            {option === "all" ? <Text style={{ color: on ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: FONT.body, fontWeight: "600" }}>All</Text> : <CheckGlyph theme={theme} palette={palette} state={option} size={14} />}
-            <Text style={{ color: on ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: FONT.body, fontWeight: "600" }}>{n}</Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
 function Tile({ theme, palette, item, now, selected, compact, onPress }: { theme: PluginTheme; palette: ReviewPalette; item: InboxItem; now: number; selected: boolean; compact: boolean; onPress: () => void }) {
   const { title } = headline(item);
   const state = checkState(item);
@@ -366,17 +284,53 @@ function DoneStrip({ theme, items }: { theme: PluginTheme; items: InboxItem[] })
   );
 }
 
+/** A Not ready item: the reasons as chips, and a one-click fix that opens a prefilled note (never sent on its own). */
+function Blockers({ theme, palette, item, onFix, onReview }: { theme: PluginTheme; palette: ReviewPalette; item: InboxItem; onFix: () => void; onReview: () => void }) {
+  const failed = item.blockers.filter((blocker) => blocker.kind === "check_failed");
+  const text = { fontSize: FONT.meta, fontWeight: "600" as const };
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 44, paddingRight: 12, paddingBottom: 8, marginTop: -4 }}>
+      {failed.length > 0 ? (
+        failed.slice(0, 2).map((blocker, index) => (
+          <Chip key={index} theme={theme} tone={theme.colors.statusDanger}>
+            <LineIcon name="x" size={13} color={theme.colors.statusDanger} />
+            <Text style={[text, { color: theme.colors.statusDanger, maxWidth: 230 }]} numberOfLines={1}>
+              {blocker.text}
+            </Text>
+          </Chip>
+        ))
+      ) : (
+        <Chip theme={theme}>
+          <CheckGlyph theme={theme} palette={palette} state="none" size={14} />
+          <Text style={[text, { color: theme.colors.foregroundMuted }]}>No checks run</Text>
+        </Chip>
+      )}
+      <Pressable accessibilityRole="button" accessibilityLabel={failed.length > 0 ? `Send the failure back to ${headline(item).title}` : `Ask ${headline(item).title} to run the tests`} onPress={onFix} style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}>
+        <Chip theme={theme}>
+          <LineIcon name={failed.length > 0 ? "undo-2" : "flask-conical"} size={13} color={theme.colors.statusWarning} />
+          <Text style={[text, { color: theme.colors.foreground }]}>{failed.length > 0 ? "Send back the failure" : "Ask it to test"}</Text>
+        </Chip>
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Review ${headline(item).title} anyway`} onPress={onReview} style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}>
+        <Chip theme={theme}>
+          <LineIcon name="eye" size={13} color={theme.colors.foreground} />
+          <Text style={[text, { color: theme.colors.foreground }]}>Review anyway</Text>
+        </Chip>
+      </Pressable>
+    </View>
+  );
+}
+
 function ListPane({
   theme,
   palette,
   snapshot,
   open,
   resolved,
-  filter,
-  onFilter,
   project,
   selectedId,
   onSelect,
+  onFix,
   compact,
   header,
 }: {
@@ -385,38 +339,43 @@ function ListPane({
   snapshot: InboxSnapshot;
   open: InboxItem[];
   resolved: InboxItem[];
-  filter: ReviewFilter;
-  onFilter: (filter: ReviewFilter) => void;
   project: ProjectView;
   selectedId: string | null;
   onSelect: (id: string) => void;
+  onFix: (id: string) => void;
   compact: boolean;
   header?: ReactNode;
 }) {
-  const groups = groupByProject(open).filter((group) => project === "all" || group.key === project);
-  const shown = groups.map((group) => ({ ...group, items: group.items.filter((item) => matchesReviewFilter(item, filter)) })).filter((group) => group.items.length > 0);
-  const title = project === "all" ? "All projects" : (groups[0]?.name ?? "All projects");
+  const [showNotReady, setShowNotReady] = useState(true);
+  const inProject = groupByProject(open).filter((group) => project === "all" || group.key === project);
+  const ready = inProject.map((group) => ({ ...group, items: group.items.filter((item) => item.ready) })).filter((group) => group.items.length > 0);
+  const notReady = inProject.flatMap((group) => group.items.filter((item) => !item.ready));
+  const readyCount = ready.reduce((sum, group) => sum + group.items.length, 0);
+  const showGroups = project === "all" && ready.length > 1;
   return (
     <View style={{ gap: 6 }}>
       {header}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", paddingBottom: 4 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: compact ? 17 : 20, fontWeight: "700", flex: 1, minWidth: 110 }} numberOfLines={1}>
-          {title}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingBottom: 4 }}>
+        <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: compact ? 17 : 20, fontWeight: "700", flex: 1 }} numberOfLines={1}>
+          Ready for review
         </Text>
-        <FilterBar theme={theme} palette={palette} open={open} value={filter} onChange={onFilter} />
+        <Chip theme={theme}>
+          <CheckGlyph theme={theme} palette={palette} state="pass" size={14} />
+          <Text style={{ color: theme.colors.foreground, fontSize: FONT.body, fontWeight: "700" }}>{readyCount}</Text>
+        </Chip>
       </View>
       {open.length === 0 ? (
         <View style={{ alignItems: "center", paddingVertical: 32, gap: 8 }}>
           <CheckGlyph theme={theme} palette={palette} state="pass" size={34} />
           <Text style={{ color: theme.colors.foreground, fontSize: FONT.row, fontWeight: "600" }}>Nothing to review on {snapshot.hostLabel}</Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.meta, textAlign: "center" }}>Agents that finish with changes in their worktree show up here.</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.meta, textAlign: "center" }}>Agents show up here when they finish with changes and their checks pass.</Text>
         </View>
-      ) : shown.length === 0 ? (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.body, paddingVertical: 12 }}>Nothing matches this filter.</Text>
+      ) : readyCount === 0 ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.body, paddingVertical: 8, paddingHorizontal: 4 }}>Nothing ready yet.</Text>
       ) : null}
-      {shown.map((group) => (
+      {ready.map((group) => (
         <View key={group.key} style={{ gap: 2 }}>
-          {project === "all" ? (
+          {showGroups ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4, paddingTop: 10, paddingBottom: 2 }}>
               <Avatar theme={theme} name={group.name} size={18} />
               <Caps theme={theme}>{group.name.toUpperCase()}</Caps>
@@ -427,6 +386,28 @@ function ListPane({
           ))}
         </View>
       ))}
+      {notReady.length > 0 ? (
+        <View style={{ marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: theme.colors.border, gap: 2 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: showNotReady }}
+            accessibilityLabel={`Not ready yet, ${notReady.length}. ${showNotReady ? "Fold" : "Show"}.`}
+            onPress={() => setShowNotReady(!showNotReady)}
+            style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 4, paddingVertical: 8 }}
+          >
+            <LineIcon name={showNotReady ? "chevron-down" : "chevron-right"} size={13} color={theme.colors.foregroundMuted} />
+            <Caps theme={theme}>NOT READY YET · {notReady.length}</Caps>
+          </Pressable>
+          {showNotReady
+            ? notReady.map((item) => (
+                <View key={item.id}>
+                  <Tile theme={theme} palette={palette} item={item} now={snapshot.generatedAt} selected={item.id === selectedId} compact={compact} onPress={() => onSelect(item.id)} />
+                  <Blockers theme={theme} palette={palette} item={item} onFix={() => onFix(item.id)} onReview={() => onSelect(item.id)} />
+                </View>
+              ))
+            : null}
+        </View>
+      ) : null}
       {resolved.length > 0 ? (
         <View style={{ paddingTop: 16, marginTop: 8, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
           <DoneStrip theme={theme} items={resolved} />
@@ -626,63 +607,10 @@ function FilesCard({ theme, item, compact }: { theme: PluginTheme; item: InboxIt
   );
 }
 
-/** Commit → Push → Open PR, drawn before anything runs. Commit is greyed when there is nothing to commit. */
-function PrPanel({ theme, item, onDone, onCancel }: { theme: PluginTheme; item: InboxItem; onDone: () => void; onCancel: () => void }) {
-  const toast = useToast();
-  const openPr = useRpc(commitAndOpenPr);
-  const steps = prSteps(item);
-  const [title, setTitle] = useState(headline(item).title);
-  const [busy, setBusy] = useState(false);
-  const stop = (icon: LineIconName, label: string, sub: string, color: string, skipped = false, mono = false) => (
-    <View style={{ alignItems: "center", gap: 5, width: 112 }} accessible accessibilityLabel={`${label}: ${sub}`}>
-      <View style={{ width: 34, height: 34, borderRadius: 17, borderWidth: 2, borderStyle: skipped ? "dashed" : "solid", borderColor: color, alignItems: "center", justifyContent: "center" }}>
-        <LineIcon name={icon} size={16} color={color} />
-      </View>
-      <Text style={{ color: skipped ? theme.colors.foregroundMuted : theme.colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{label}</Text>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11.5, fontFamily: mono ? MONO : undefined, textAlign: "center" }} numberOfLines={1}>
-        {sub}
-      </Text>
-    </View>
-  );
-  const arrow = <LineIcon name="arrow-right" size={18} color={theme.colors.border} />;
-
-  async function go(): Promise<void> {
-    setBusy(true);
-    try {
-      const result = await openPr({ itemId: item.id, title: title.trim() || item.title });
-      if (result.ok) {
-        toast.show(result.prUrl ? `PR opened: ${result.prUrl}` : result.message);
-        onDone();
-      } else toast.error(result.message);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <View style={{ borderWidth: 1.5, borderColor: theme.colors.accent, borderRadius: 14, padding: 14, gap: 12, backgroundColor: theme.colors.surface1 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", flexWrap: "wrap", rowGap: 8 }}>
-        {stop("git-commit-horizontal", "Commit", steps.commit ? "uncommitted files" : "nothing to commit", steps.commit ? theme.colors.statusWarning : theme.colors.foregroundMuted, !steps.commit)}
-        {arrow}
-        {stop("arrow-up", "Push", item.branch ?? steps.pushLabel, theme.colors.foreground, false, true)}
-        {arrow}
-        {stop("git-pull-request", "Open PR", `→ ${steps.base}`, theme.colors.accent)}
-      </View>
-      <TextInput accessibilityLabel={steps.commit ? "Commit message and PR title" : "PR title"} autoFocus value={title} onChangeText={setTitle} style={{ borderWidth: 1, borderColor: theme.colors.border, borderRadius: 9, paddingHorizontal: 10, paddingVertical: 8, fontSize: FONT.body, color: theme.colors.foreground, backgroundColor: theme.colors.surface0 }} />
-      <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-        <Button theme={theme} primary icon="git-pull-request" label={steps.commit ? "Commit, push, open PR" : "Push and open PR"} busy={busy} disabled={busy || title.trim().length === 0} onPress={() => void go()} />
-        <Button theme={theme} label="Cancel" disabled={busy} onPress={onCancel} />
-      </View>
-    </View>
-  );
-}
-
-function SendBackPanel({ theme, item, onDone, onCancel }: { theme: PluginTheme; item: InboxItem; onDone: () => void; onCancel: () => void }) {
+function SendBackPanel({ theme, item, initialNote, onDone, onCancel }: { theme: PluginTheme; item: InboxItem; initialNote: string; onDone: () => void; onCancel: () => void }) {
   const toast = useToast();
   const back = useRpc(sendBack);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(initialNote);
   const [busy, setBusy] = useState(false);
   async function go(): Promise<void> {
     setBusy(true);
@@ -753,6 +681,7 @@ function Detail({
   width,
   mode,
   setMode,
+  initialNote,
   onOpenChat,
 }: {
   theme: PluginTheme;
@@ -763,6 +692,7 @@ function Detail({
   width: number;
   mode: Mode;
   setMode: (mode: Mode) => void;
+  initialNote: string;
   onOpenChat: ((agentId: string) => void) | null;
 }) {
   const { title, asked } = headline(item);
@@ -801,7 +731,7 @@ function Detail({
       </View>
 
       {mode === "pr" ? <PrPanel theme={theme} item={item} onDone={() => setMode("idle")} onCancel={() => setMode("idle")} /> : null}
-      {mode === "back" ? <SendBackPanel theme={theme} item={item} onDone={() => setMode("idle")} onCancel={() => setMode("idle")} /> : null}
+      {mode === "back" ? <SendBackPanel theme={theme} item={item} initialNote={initialNote} onDone={() => setMode("idle")} onCancel={() => setMode("idle")} /> : null}
 
       <View style={{ gap: 10 }}>
         <View style={{ flexShrink: 1 }} accessible accessibilityLabel={`Branch ${item.branch ?? "detached"} off ${item.baseBranch ?? "the base"}: ${item.commitsAhead} commits ahead${item.uncommitted ? ", plus uncommitted changes" : ""}`}>
@@ -878,20 +808,27 @@ export function ReviewBoard({
   const open = useMemo(() => snapshot.items.filter((item) => item.state === "open"), [snapshot]);
   const resolved = useMemo(() => snapshot.items.filter((item) => item.state !== "open"), [snapshot]);
   const [project, setProject] = useState<ProjectView>("all");
-  const [filter, setFilter] = useState<ReviewFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("idle");
-  const [detailWidth, setDetailWidth] = useState(560);
+  const [note, setNote] = useState("");
 
-  const visible = useMemo(
-    () => groupByProject(open).filter((group) => project === "all" || group.key === project).flatMap((group) => group.items.filter((item) => matchesReviewFilter(item, filter))),
-    [open, project, filter],
-  );
-  // On a desk something is always selected: the chosen item, else the first one shown.
-  const selected = open.find((item) => item.id === selectedId) ?? (compact ? undefined : visible[0]);
+  const selected = open.find((item) => item.id === selectedId);
   const select = (id: string) => {
     setSelectedId(id);
     setMode("idle");
+    setNote("");
+  };
+  /** A Not ready item's fix: open it with Request changes and the note filled in. Sending is still a click. */
+  const fix = (id: string) => {
+    const item = open.find((candidate) => candidate.id === id);
+    setSelectedId(id);
+    setMode("back");
+    setNote(item ? fixNote(item) : "");
+  };
+  const back = () => {
+    setSelectedId(null);
+    setMode("idle");
+    setNote("");
   };
 
   if (compact) {
@@ -900,7 +837,7 @@ export function ReviewBoard({
       return (
         <View style={{ flex: 1 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
-            <Pressable accessibilityRole="button" accessibilityLabel="Back to the list" onPress={() => setSelectedId(null)} hitSlop={10}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Back to the list" onPress={back} hitSlop={10}>
               <LineIcon name="chevron-left" size={20} color={theme.colors.foreground} />
             </Pressable>
             <CheckGlyph theme={theme} palette={palette} state={checkState(selected)} size={20} />
@@ -909,7 +846,7 @@ export function ReviewBoard({
             </Text>
           </View>
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12 }}>
-            <Detail theme={theme} palette={palette} item={selected} now={snapshot.generatedAt} compact width={320} mode={mode} setMode={setMode} onOpenChat={onOpenChat} />
+            <Detail theme={theme} palette={palette} item={selected} now={snapshot.generatedAt} compact width={320} mode={mode} setMode={setMode} initialNote={note} onOpenChat={onOpenChat} />
           </ScrollView>
           {mode === "idle" ? <Actions theme={theme} item={selected} mode={mode} setMode={setMode} onOpenChat={onOpenChat} compact /> : null}
         </View>
@@ -930,7 +867,7 @@ export function ReviewBoard({
             })}
           </ScrollView>
         ) : null}
-        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} resolved={resolved} filter={filter} onFilter={setFilter} project={project} selectedId={null} onSelect={select} compact />
+        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} resolved={resolved} project={project} selectedId={null} onSelect={select} onFix={fix} compact />
         <View style={{ paddingTop: 12 }}>
           <Legend theme={theme} palette={palette} />
         </View>
@@ -938,22 +875,28 @@ export function ReviewBoard({
     );
   }
 
+  if (selected) {
+    return (
+      <ReviewScreen key={selected.id} theme={theme} palette={palette} item={selected} now={snapshot.generatedAt} mode={mode} setMode={setMode} initialNote={note} onBack={back} onOpenChat={onOpenChat} />
+    );
+  }
+
   return (
     <View style={{ flex: 1, flexDirection: "row" }}>
       <Rail theme={theme} palette={palette} snapshot={snapshot} open={open} project={project} onProject={(key) => setProject(key)} hostId={hostId} />
-      <ScrollView style={{ width: 384, flexGrow: 0, borderRightWidth: 1, borderRightColor: theme.colors.border }} contentContainerStyle={{ padding: 16, gap: 4 }}>
-        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} resolved={resolved} filter={filter} onFilter={setFilter} project={project} selectedId={selected?.id ?? null} onSelect={select} compact={false} />
+      <ScrollView style={{ width: 520, flexGrow: 0, borderRightWidth: 1, borderRightColor: theme.colors.border }} contentContainerStyle={{ padding: 16, gap: 4 }}>
+        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} resolved={resolved} project={project} selectedId={null} onSelect={select} onFix={fix} compact={false} />
       </ScrollView>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 24 }} onLayout={(event) => setDetailWidth(event.nativeEvent.layout.width - 48)}>
-        {selected ? (
-          <Detail theme={theme} palette={palette} item={selected} now={snapshot.generatedAt} compact={false} width={detailWidth} mode={mode} setMode={setMode} onOpenChat={onOpenChat} />
-        ) : (
-          <View style={{ alignItems: "center", paddingTop: 80, gap: 8 }}>
-            <LineIcon name="mouse-pointer-click" size={28} color={theme.colors.foregroundMuted} />
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.body }}>{open.length === 0 ? "Nothing to review." : "Pick something to review."}</Text>
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 24 }}>
+        <LineIcon name="eye" size={34} color={theme.colors.foregroundMuted} />
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.row }}>{open.length === 0 ? "Nothing to review." : "Open one to review its diff"}</Text>
+        {open.length > 0 ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <LineIcon name="keyboard" size={14} color={theme.colors.foregroundMuted} />
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.meta }}>j / k files · v viewed · click a line</Text>
           </View>
-        )}
-      </ScrollView>
+        ) : null}
+      </View>
     </View>
   );
 }
