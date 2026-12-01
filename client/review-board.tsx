@@ -1,14 +1,14 @@
 /**
- * Review tab board: a project rail (this host's projects, other hosts listed for switching), the
- * list of finished agents as tiles grouped by project, and a detail pane for the selected one.
- * On a desk the three panes sit side by side; compact layouts show the list, then the detail as
- * its own screen with the actions pinned at the bottom.
+ * Review tab board: one list of finished agents, Ready first, then Not ready yet. Every tile
+ * carries a project tag instead of project navigation. On a desk, opening one shows the review
+ * screen (./review-screen.tsx); compact layouts show the detail as its own screen with the actions
+ * pinned at the bottom.
  *
  * Every action is a click: Open PR shows its steps (commit, push, open PR) and runs only from a
  * second click; Send back needs a note; a file's diff is read only when you open that file.
  */
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useHosts, useRpc } from "@getpaseo/plugin/client";
+import { useRpc } from "@getpaseo/plugin/client";
 import { ExternalLink, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -16,7 +16,7 @@ import { commitAndOpenPr, inboxFileDiff, sendBack, type ChangedFile, type InboxI
 import type { LineIconName } from "./line-icons";
 import { Button, FONT, LineIcon, MONO, tint } from "./parts";
 import { Avatar, Caps, SvgBox } from "./queue-board";
-import { Age, CheckGlyph, Chip, Delta, PrPanel, reviewPalette } from "./review-parts";
+import { Age, CheckGlyph, Chip, Delta, PrPanel, ProjectTag, reviewPalette } from "./review-parts";
 import { ReviewScreen } from "./review-screen";
 import { branchDiagramSvg, branchGlyphSvg, checkSvg, type ReviewPalette } from "./review-art";
 import {
@@ -25,7 +25,6 @@ import {
   barWidth,
   checkState,
   fileRows,
-  groupByProject,
   headline,
   type CheckState,
   type FileRow,
@@ -104,108 +103,6 @@ function Legend({ theme, palette }: { theme: PluginTheme; palette: ReviewPalette
 // Rail and list
 // ---------------------------------------------------------------------------------------------
 
-type ProjectView = "all" | string;
-
-function RailRow({ theme, active, onPress, label, children }: { theme: PluginTheme; active: boolean; onPress: () => void; label: string; children: ReactNode }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={({ pressed }) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 10,
-        paddingHorizontal: 8,
-        paddingVertical: 7,
-        borderRadius: 9,
-        backgroundColor: active ? theme.colors.surface2 : pressed ? tint(theme.colors.foreground, 0.06) : "transparent",
-      })}
-    >
-      {children}
-    </Pressable>
-  );
-}
-
-function Rail({
-  theme,
-  palette,
-  snapshot,
-  open,
-  project,
-  onProject,
-  hostId,
-}: {
-  theme: PluginTheme;
-  palette: ReviewPalette;
-  snapshot: InboxSnapshot;
-  open: InboxItem[];
-  project: ProjectView;
-  onProject: (key: ProjectView) => void;
-  hostId: string;
-}) {
-  const hosts = useHosts();
-  const others = hosts.filter((host) => host.serverId !== hostId);
-  const groups = groupByProject(open);
-  const sub = { color: theme.colors.foregroundMuted, fontSize: FONT.meta };
-  return (
-    <View style={{ width: 214, borderRightWidth: 1, borderRightColor: theme.colors.border, backgroundColor: theme.colors.surface1, padding: 12, gap: 4 }}>
-      <RailRow theme={theme} active={project === "all"} onPress={() => onProject("all")} label={`All projects, ${open.length} to review`}>
-        <View style={{ width: 26, height: 26, borderRadius: 7, backgroundColor: theme.colors.foreground, alignItems: "center", justifyContent: "center" }}>
-          <Text style={{ color: theme.colors.surface0, fontWeight: "800", fontSize: 13 }}>∗</Text>
-        </View>
-        <Text style={{ color: theme.colors.foreground, fontSize: FONT.row, fontWeight: "600", flex: 1 }}>All projects</Text>
-        <Text style={{ color: theme.colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{open.length}</Text>
-      </RailRow>
-
-      <View style={{ paddingHorizontal: 8, paddingTop: 14, paddingBottom: 6 }}>
-        <Caps theme={theme}>{snapshot.hostLabel.toUpperCase()} · THIS HOST</Caps>
-      </View>
-      {groups.length === 0 ? <Text style={[sub, { paddingHorizontal: 8 }]}>Nothing to review.</Text> : null}
-      {groups.map((group) => (
-        <RailRow key={group.key} theme={theme} active={project === group.key} onPress={() => onProject(group.key)} label={`${group.name}, ${group.items.length} to review`}>
-          <Avatar theme={theme} name={group.name} />
-          <Text style={{ color: theme.colors.foreground, fontSize: FONT.row, fontWeight: "600", flex: 1 }} numberOfLines={1}>
-            {group.name}
-          </Text>
-          <View style={{ flexDirection: "row", gap: 1 }}>
-            {group.items.slice(0, 5).map((item) => (
-              <CheckGlyph key={item.id} theme={theme} palette={palette} state={checkState(item)} size={14} />
-            ))}
-            {group.items.length > 5 ? <Text style={sub}>+{group.items.length - 5}</Text> : null}
-          </View>
-        </RailRow>
-      ))}
-
-      {others.length > 0 ? (
-        <>
-          <View style={{ paddingHorizontal: 8, paddingTop: 14, paddingBottom: 6 }}>
-            <Caps theme={theme}>OTHER HOSTS</Caps>
-          </View>
-          {others.map((host) => (
-            <View key={host.serverId} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 8, paddingVertical: 6 }} accessible accessibilityLabel={`${host.label}, ${host.status}. Switch host to review its work.`}>
-              <LineIcon name="arrow-left-right" size={14} color={theme.colors.foregroundMuted} />
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: theme.colors.foreground, fontSize: FONT.body, fontWeight: "600" }} numberOfLines={1}>
-                  {host.label}
-                </Text>
-                <Text style={sub} numberOfLines={1}>
-                  {host.status === "online" ? "Switch host to review" : host.status}
-                </Text>
-              </View>
-            </View>
-          ))}
-        </>
-      ) : null}
-
-      <View style={{ marginTop: "auto", paddingTop: 16, paddingHorizontal: 4 }}>
-        <Legend theme={theme} palette={palette} />
-      </View>
-    </View>
-  );
-}
-
 function Tile({ theme, palette, item, now, selected, compact, onPress }: { theme: PluginTheme; palette: ReviewPalette; item: InboxItem; now: number; selected: boolean; compact: boolean; onPress: () => void }) {
   const { title } = headline(item);
   const state = checkState(item);
@@ -237,6 +134,7 @@ function Tile({ theme, palette, item, now, selected, compact, onPress }: { theme
           <Age theme={theme} item={item} now={now} />
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <ProjectTag theme={theme} name={item.projectName} compact={compact} />
           <BranchGlyph theme={theme} palette={palette} item={item} />
           {compact ? <View style={{ flex: 1 }} /> : (
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11.5, fontFamily: MONO, flex: 1 }} numberOfLines={1}>
@@ -327,7 +225,6 @@ function ListPane({
   snapshot,
   open,
   resolved,
-  project,
   selectedId,
   onSelect,
   onFix,
@@ -339,7 +236,6 @@ function ListPane({
   snapshot: InboxSnapshot;
   open: InboxItem[];
   resolved: InboxItem[];
-  project: ProjectView;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onFix: (id: string) => void;
@@ -347,11 +243,11 @@ function ListPane({
   header?: ReactNode;
 }) {
   const [showNotReady, setShowNotReady] = useState(true);
-  const inProject = groupByProject(open).filter((group) => project === "all" || group.key === project);
-  const ready = inProject.map((group) => ({ ...group, items: group.items.filter((item) => item.ready) })).filter((group) => group.items.length > 0);
-  const notReady = inProject.flatMap((group) => group.items.filter((item) => !item.ready));
-  const readyCount = ready.reduce((sum, group) => sum + group.items.length, 0);
-  const showGroups = project === "all" && ready.length > 1;
+  // One list, oldest first; each tile carries its project tag.
+  const sorted = [...open].sort((a, b) => a.finishedAt - b.finishedAt);
+  const ready = sorted.filter((item) => item.ready);
+  const notReady = sorted.filter((item) => !item.ready);
+  const readyCount = ready.length;
   return (
     <View style={{ gap: 6 }}>
       {header}
@@ -373,19 +269,13 @@ function ListPane({
       ) : readyCount === 0 ? (
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.body, paddingVertical: 8, paddingHorizontal: 4 }}>Nothing ready yet.</Text>
       ) : null}
-      {ready.map((group) => (
-        <View key={group.key} style={{ gap: 2 }}>
-          {showGroups ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4, paddingTop: 10, paddingBottom: 2 }}>
-              <Avatar theme={theme} name={group.name} size={18} />
-              <Caps theme={theme}>{group.name.toUpperCase()}</Caps>
-            </View>
-          ) : null}
-          {group.items.map((item) => (
+      {ready.length > 0 ? (
+        <View style={{ gap: 2 }}>
+          {ready.map((item) => (
             <Tile key={item.id} theme={theme} palette={palette} item={item} now={snapshot.generatedAt} selected={item.id === selectedId} compact={compact} onPress={() => onSelect(item.id)} />
           ))}
         </View>
-      ))}
+      ) : null}
       {notReady.length > 0 ? (
         <View style={{ marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: theme.colors.border, gap: 2 }}>
           <Pressable
@@ -795,19 +685,18 @@ export function ReviewBoard({
   theme,
   compact,
   snapshot,
-  hostId,
   onOpenChat,
 }: {
   theme: PluginTheme;
   compact: boolean;
   snapshot: InboxSnapshot;
+  /** Kept for callers; the board shows this host only, with a project tag on every item. */
   hostId: string;
   onOpenChat: ((agentId: string) => void) | null;
 }) {
   const palette = useMemo(() => reviewPalette(theme), [theme]);
   const open = useMemo(() => snapshot.items.filter((item) => item.state === "open"), [snapshot]);
   const resolved = useMemo(() => snapshot.items.filter((item) => item.state !== "open"), [snapshot]);
-  const [project, setProject] = useState<ProjectView>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("idle");
   const [note, setNote] = useState("");
@@ -852,22 +741,9 @@ export function ReviewBoard({
         </View>
       );
     }
-    const groups = groupByProject(open);
     return (
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 8 }}>
-        {groups.length > 1 ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-            {[{ key: "all", name: "All" }, ...groups].map((group) => {
-              const on = project === group.key;
-              return (
-                <Pressable key={group.key} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => setProject(group.key)} style={{ height: 32, paddingHorizontal: 12, borderRadius: 999, justifyContent: "center", backgroundColor: on ? theme.colors.foreground : theme.colors.surface2 }}>
-                  <Text style={{ color: on ? theme.colors.surface0 : theme.colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{group.name}</Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        ) : null}
-        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} resolved={resolved} project={project} selectedId={null} onSelect={select} onFix={fix} compact />
+        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} resolved={resolved} selectedId={null} onSelect={select} onFix={fix} compact />
         <View style={{ paddingTop: 12 }}>
           <Legend theme={theme} palette={palette} />
         </View>
@@ -883,9 +759,11 @@ export function ReviewBoard({
 
   return (
     <View style={{ flex: 1, flexDirection: "row" }}>
-      <Rail theme={theme} palette={palette} snapshot={snapshot} open={open} project={project} onProject={(key) => setProject(key)} hostId={hostId} />
-      <ScrollView style={{ width: 520, flexGrow: 0, borderRightWidth: 1, borderRightColor: theme.colors.border }} contentContainerStyle={{ padding: 16, gap: 4 }}>
-        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} resolved={resolved} project={project} selectedId={null} onSelect={select} onFix={fix} compact={false} />
+      <ScrollView style={{ width: 600, flexGrow: 0, borderRightWidth: 1, borderRightColor: theme.colors.border }} contentContainerStyle={{ padding: 20, gap: 4 }}>
+        <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} resolved={resolved} selectedId={null} onSelect={select} onFix={fix} compact={false} />
+        <View style={{ paddingTop: 24 }}>
+          <Legend theme={theme} palette={palette} />
+        </View>
       </ScrollView>
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 24 }}>
         <LineIcon name="eye" size={34} color={theme.colors.foregroundMuted} />

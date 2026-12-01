@@ -149,7 +149,8 @@ lines can show as an overlap until the other agent is archived.
 
 ## Review loop
 
-The Review tab is where finished work waits for you, with the diff at the centre.
+The Review tab is where finished work waits for you, with the diff at the centre. It is one list
+for this host, oldest first; each item carries a tag with its project's name.
 
 1. **Ready gate.** An agent that ends a turn with changes in its worktree is listed under **Ready
    for review** when every check it ran in that turn passed. If a check failed, or it ran none, it

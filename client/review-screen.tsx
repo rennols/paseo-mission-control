@@ -16,7 +16,7 @@ import { changesPrompt, viewedPaths } from "../shared/review";
 import { Button, FONT, LineIcon, MONO, tint } from "./parts";
 import { SvgBox } from "./queue-board";
 import type { ReviewPalette } from "./review-art";
-import { Age, CheckGlyph, Chip, Delta, PrPanel } from "./review-parts";
+import { Age, CheckGlyph, Chip, Delta, PrPanel, ProjectTag } from "./review-parts";
 import { checkState, headline, nextUnviewed, parseDiff, rowAnchor, type DiffRow } from "./review-model";
 import { plainSummary } from "./ui-format";
 
@@ -424,6 +424,7 @@ export function ReviewScreen({
             {title}
           </Text>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <ProjectTag theme={theme} name={item.projectName} />
             {checks.length === 0 ? (
               <Chip theme={theme}>
                 <CheckGlyph theme={theme} palette={palette} state="none" size={14} />

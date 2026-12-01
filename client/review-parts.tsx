@@ -10,7 +10,7 @@ import { Text, View } from "react-native";
 import { commitAndOpenPr, type InboxItem } from "../shared/queue";
 import type { LineIconName } from "./line-icons";
 import { Button, FONT, LineIcon, MONO, tint } from "./parts";
-import { SvgBox } from "./queue-board";
+import { Avatar, SvgBox } from "./queue-board";
 import { checkSvg, type ReviewPalette } from "./review-art";
 import { CHECK_LABEL, headline, isOld, prSteps, shortAge, type CheckState } from "./review-model";
 
@@ -121,3 +121,16 @@ export function PrPanel({ theme, item, onDone, onCancel }: { theme: PluginTheme;
   );
 }
 
+
+/** The project an item belongs to: a letter badge and the name, so the list needs no project navigation. */
+export function ProjectTag({ theme, name, compact = false }: { theme: PluginTheme; name: string | null; compact?: boolean }) {
+  const label = name?.trim() || "Other";
+  return (
+    <View accessible accessibilityLabel={`Project ${label}`} style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 22, paddingLeft: 3, paddingRight: 8, borderRadius: 6, backgroundColor: theme.colors.surface2, maxWidth: compact ? 120 : 170 }}>
+      <Avatar theme={theme} name={label} size={16} />
+      <Text style={{ color: theme.colors.foreground, fontSize: FONT.meta, fontWeight: "600", flexShrink: 1 }} numberOfLines={1}>
+        {label}
+      </Text>
+    </View>
+  );
+}
