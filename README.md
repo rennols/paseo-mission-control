@@ -234,7 +234,7 @@ Test on a real daemon: register a project with `paseo project create <path>`, pu
 Queue a plan (Queue tab) queues a folder of spec files as tasks with dependencies, for example
 `specs/01-*.md` to `specs/10-*.md`.
 
-- **Import.** Each `.md` file in the folder is one step, ordered by spec number, else by file name ( `README.md` is
+- **Import.** Each `.md` file in the folder is one step, ordered by spec number, else by file name (`README.md` is
   skipped, at most 50). The step label is the leading number (`03`), else the file name. The title
   comes from front matter `title:`, else the first heading. The preview reads the folder and queues
   nothing.
