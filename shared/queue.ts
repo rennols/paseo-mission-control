@@ -51,8 +51,79 @@ export const QueueTaskSchema = z.object({
   lastChangeAt: z.number().nullable().default(null),
   /** One line on what happened, e.g. "Stopped after 60 min with no file changes". */
   outcome: z.string().nullable().default(null),
+  /** Plan this task belongs to (queued from a spec folder). Null for a single task. */
+  planId: z.string().nullable().default(null),
+  /** The step's short label in its plan, e.g. "03" from `03-billing.md`. */
+  step: z.string().nullable().default(null),
+  /** Spec file, relative to the project, e.g. `specs/03-billing.md`. */
+  specPath: z.string().nullable().default(null),
+  /** Task ids that must finish cleanly before this one starts. It branches off the last one. */
+  dependsOn: z.array(z.string()).default([]),
+  /** The task's worktree branch, read when it finishes. Dependents branch off it. */
+  branch: z.string().nullable().default(null),
+  /** "Mark done" was used: dependents treat it as finished cleanly, whatever its checks said. */
+  skipped: z.boolean().default(false),
+  /** Its worktree had uncommitted changes when a dependent was due to start. */
+  uncommitted: z.boolean().default(false),
 });
 export type QueueTask = z.output<typeof QueueTaskSchema>;
+
+export const PlanSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  projectName: z.string(),
+  /** Folder the specs were read from, relative to the project. */
+  folder: z.string(),
+  createdAt: z.number(),
+});
+export type Plan = z.output<typeof PlanSchema>;
+
+/**
+ * Where a plan step stands. Waiting: a spec it depends on hasn't finished. Ready: it starts when a
+ * slot frees. Review: finished, its changes are in the Review inbox. Held: it failed, was stopped,
+ * or ended with failed checks, a question or uncommitted changes, so it needs you. Blocked: queued
+ * behind a held step; it starts once that step is fixed or marked done.
+ */
+export const StepStatusSchema = z.enum(["waiting", "ready", "running", "review", "done", "held", "blocked"]);
+export type StepStatus = z.output<typeof StepStatusSchema>;
+
+export const STEP_STATUS_LABEL: Record<StepStatus, string> = {
+  waiting: "Waiting",
+  ready: "Ready",
+  running: "Running",
+  review: "Review",
+  done: "Done",
+  held: "Needs you",
+  blocked: "Blocked",
+};
+
+/** One line per status for the plan card's "What do these mean?". */
+export const STEP_STATUS_HELP: Record<StepStatus, string> = {
+  held: "Failed, was stopped, or finished with failed checks, a question or uncommitted changes. Retry it, fix it in its chat, or Mark done.",
+  blocked: "Waits on a step that needs you. Starts by itself once that step is fixed or marked done.",
+  running: "Its agent is working in its own worktree.",
+  ready: "Everything it waits for is done. Starts as soon as a slot is free.",
+  waiting: "A step it builds on hasn't finished yet.",
+  review: "Finished cleanly. Its changes are in the Review inbox.",
+  done: "Finished cleanly, or marked done.",
+};
+
+export const PlanStepSchema = z.object({
+  task: QueueTaskSchema,
+  status: StepStatusSchema,
+  /** One line: "Waits for 02, 03", "Failed checks: npm test", "Held: 02 failed". */
+  note: z.string().nullable(),
+  /** Queued steps that wait on this one, directly or not, while it is held. */
+  blocks: z.number().int().nonnegative(),
+});
+export type PlanStep = z.output<typeof PlanStepSchema>;
+
+export const PlanViewSchema = z.object({
+  plan: PlanSchema,
+  /** In file order. */
+  steps: z.array(PlanStepSchema),
+});
+export type PlanView = z.output<typeof PlanViewSchema>;
 
 export const SlotHolderSchema = z.object({
   agentId: z.string(),
@@ -74,8 +145,14 @@ export const QueueSnapshotSchema = z.object({
   slotLimit: z.number(),
   unattendedStopMinutes: z.number(),
   holders: z.array(SlotHolderSchema),
-  /** Queued first (in order), then starting and running, then the last 24 h of finished, failed and stopped. */
+  /** Single tasks (not in a plan): queued first (in order), then starting and running, then the last 24 h of finished, failed and stopped. */
   tasks: z.array(QueueTaskSchema),
+  /** Plans with a step still to run, or that finished in the last 24 h. Oldest first. */
+  plans: z.array(PlanViewSchema).default([]),
+  /** One sentence on what starts next, or why nothing can, e.g. "3 steps are blocked by 01 Auth model". */
+  nextUp: z.object({ text: z.string(), tone: z.enum(["idle", "go", "wait", "blocked"]) }).default({ text: "", tone: "idle" }),
+  /** Queued tasks that may start now, in the order they will. Ids. */
+  readyOrder: z.array(z.string()).default([]),
   /** For the Add task form. Projects are git projects Paseo knows on this host. */
   projects: z.array(ChoiceSchema),
   profiles: z.array(ChoiceSchema),
@@ -129,6 +206,68 @@ export const startTaskNow = defineRpc({
 export const retryTask = defineRpc({
   name: "queue.task.retry",
   input: z.object({ taskId: z.string() }),
+  output: ActionResult,
+});
+
+/** Marks a held step done so the steps that wait on it can start (they branch off its branch). */
+export const skipTask = defineRpc({
+  name: "queue.task.skip",
+  input: z.object({ taskId: z.string() }),
+  output: ActionResult,
+});
+
+// ---------------------------------------------------------------------------------------------
+// Plans: a folder of spec files queued as tasks with dependencies
+// ---------------------------------------------------------------------------------------------
+
+export const PlanFormInput = z.object({
+  projectKey: z.string().min(1),
+  /** Relative to the project, e.g. "specs". */
+  folder: z.string().trim().min(1).max(300),
+  profileKey: z.string().min(1),
+  baseRef: z.string().trim().max(200).optional(),
+});
+
+export const SpecPreviewSchema = z.object({
+  file: z.string(),
+  step: z.string(),
+  title: z.string(),
+  /** Steps it waits for, by label. */
+  after: z.array(z.string()),
+  /** False: the file isn't committed at the base branch, so its text goes into the prompt. */
+  committed: z.boolean(),
+});
+export type SpecPreview = z.output<typeof SpecPreviewSchema>;
+
+export const PlanPreviewSchema = z.object({
+  ok: z.boolean(),
+  /** Why it can't be queued, or null. */
+  message: z.string().nullable(),
+  folder: z.string(),
+  specs: z.array(SpecPreviewSchema),
+  /** Lines worth reading before queueing, e.g. "05 waits for 03 and 04 but branches off 04 only." */
+  warnings: z.array(z.string()),
+});
+export type PlanPreview = z.output<typeof PlanPreviewSchema>;
+
+/** Reads the spec folder (read only) and returns what would be queued. Queues nothing. */
+export const previewPlan = defineRpc({
+  name: "queue.plan.preview",
+  input: PlanFormInput,
+  output: PlanPreviewSchema,
+});
+
+/** Reads the folder again and queues one task per spec, with dependencies. */
+export const addPlan = defineRpc({
+  name: "queue.plan.add",
+  input: PlanFormInput,
+  output: ActionResult,
+});
+
+/** Removes the plan's queued steps. Running and finished steps stay. */
+export const removePlan = defineRpc({
+  name: "queue.plan.remove",
+  input: z.object({ planId: z.string() }),
   output: ActionResult,
 });
 

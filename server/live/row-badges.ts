@@ -6,9 +6,9 @@
 import type { NeedsItem, NeedsKind, RowBadge } from "../../shared/live";
 
 /** Same order as the Needs you list: most urgent first. */
-const ORDER: NeedsKind[] = ["permission", "question", "stuck", "overtime", "collision"];
+const ORDER: NeedsKind[] = ["permission", "question", "stuck", "overtime", "collision", "held"];
 
-const WORD: Record<NeedsKind, string> = { permission: "approve", question: "question", stuck: "stuck", overtime: "over", collision: "overlap" };
+const WORD: Record<NeedsKind, string> = { permission: "approve", question: "question", stuck: "stuck", overtime: "over", collision: "overlap", held: "held" };
 
 const DESCRIBE: Record<NeedsKind, (n: number) => string> = {
   permission: (n) => `${n === 1 ? "1 agent" : `${n} agents`} waiting for approval`,
@@ -16,6 +16,7 @@ const DESCRIBE: Record<NeedsKind, (n: number) => string> = {
   stuck: (n) => `${n === 1 ? "1 agent looks" : `${n} agents look`} stuck`,
   overtime: (n) => `${n === 1 ? "1 agent" : `${n} agents`} over the time limit`,
   collision: (n) => `${n === 1 ? "1 agent edits" : `${n} agents edit`} the same lines as an agent in another worktree`,
+  held: (n) => `${n === 1 ? "1 plan step" : `${n} plan steps`} did not finish cleanly and hold${n === 1 ? "s" : ""} up the steps after it`,
 };
 
 export function rowBadges(

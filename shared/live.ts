@@ -85,8 +85,11 @@ export const AgentRowSchema = z.object({
 });
 export type AgentRow = z.output<typeof AgentRowSchema>;
 
-/** Collision: two agents on this host edit the same lines of a file in different worktrees (radar). */
-export const NeedsKindSchema = z.enum(["stuck", "permission", "question", "overtime", "collision"]);
+/**
+ * Collision: two agents on this host edit the same lines of a file in different worktrees (radar).
+ * Held: a plan step did not finish cleanly and other steps wait on it (queue plans).
+ */
+export const NeedsKindSchema = z.enum(["stuck", "permission", "question", "overtime", "collision", "held"]);
 export type NeedsKind = z.output<typeof NeedsKindSchema>;
 
 export const NeedsOptionSchema = z.object({ label: z.string(), description: z.string().optional() });
@@ -110,7 +113,7 @@ export const NeedsItemSchema = z.object({
   resolution: z.string().nullable(),
   /** Collision: the other agent(s) in the overlap. Their workspace rows get the badge too. */
   relatedAgentIds: z.array(z.string()).default([]),
-  /** Collision: one card per agent pair, keyed `collision:<agent>|<agent>`. Null for other kinds. */
+  /** Collision: one card per agent pair, keyed `collision:<agent>|<agent>`. Held: `held:<task id>`. Null for other kinds. */
   key: z.string().nullable().default(null),
 });
 export type NeedsItem = z.output<typeof NeedsItemSchema>;

@@ -23,18 +23,28 @@
  *
  * After a daemon restart the server has no SDK until the first hook, RPC or subscription, so queued
  * work waits until an agent does something or someone opens Mission Control (step 0, finding 5).
+ *
+ * Plans (./plan.ts): a folder of spec files queued as tasks with dependencies. A step starts only
+ * when the steps it waits for finished cleanly, and branches off the last one's branch, so its
+ * Review inbox item and PR stack on that branch. Before it starts, the parent's worktree is checked
+ * with read-only `git status` and `git rev-parse`; uncommitted changes there hold the step. A step
+ * that did not finish cleanly gets a Held card in Needs you while other steps wait on it.
  */
 import { randomUUID } from "node:crypto";
 import type { PaseoApi } from "@getpaseo/client";
 import type { ActionResult } from "../../shared/live";
-import type { QueueSnapshot, QueueTask } from "../../shared/queue";
+import type { PlanPreview, PlanView, QueueSnapshot, QueueTask } from "../../shared/queue";
 import type { QueueSettings } from "../../shared/settings";
 import { LOCAL, type Registry } from "../live/registry";
 import type { PluginLogger } from "../log";
 import type { PaseoAdapter } from "../paseo/adapter";
 import type { StateStore } from "../state/store";
+import { runGit } from "../inbox/review-git";
+import type { NeedsStore } from "../needs/needs";
 import { readWorktree } from "../watchdog/git";
 import type { CatalogService } from "./catalog";
+import { baseRefFor, describeNext, isNeeded, planSpecs, planSteps, specPrompt, stepStates, type PlanContext, type StepState } from "./plan";
+import { readSpecFolder, readSpecText } from "./spec-folder";
 import {
   freeSlots,
   idempotencyKey,
@@ -45,7 +55,9 @@ import {
   pruneHistory,
   shouldStopUnattended,
   slotHolders,
+  SLOT_STATUSES,
   titleFromPrompt,
+  KEEP_HISTORY_MS,
 } from "./model";
 
 const FEATURE = "queue";
@@ -54,6 +66,30 @@ const CHANGE_CHECK_MS = 60_000;
 const REGISTRY_DEBOUNCE_MS = 1_000;
 /** Workspace and agent metadata key carrying the task id. Other hosts can read it through the SDK. */
 export const TASK_METADATA_KEY = "mission-control.task";
+/** Needs you key for a held plan step. */
+export const HELD_KEY_PREFIX = "held:";
+
+export interface PlanInput {
+  projectKey: string;
+  folder: string;
+  profileKey: string;
+  baseRef?: string;
+}
+
+/** The checked-out branch of a worktree, or null (detached, or not a checkout). Read only. */
+async function branchOf(cwd: string): Promise<string | null> {
+  const name = (await runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")).trim();
+  return name && name !== "HEAD" ? name : null;
+}
+
+/** True when the worktree has uncommitted or untracked files. Null when git can't tell. Read only. */
+async function isDirty(cwd: string): Promise<boolean | null> {
+  try {
+    return (await runGit(cwd, ["status", "--porcelain=v1", "--untracked-files=normal"])).trim().length > 0;
+  } catch {
+    return null;
+  }
+}
 
 export interface AddTaskInput {
   prompt: string;
@@ -74,6 +110,15 @@ export interface TaskQueue {
   moveUp(taskId: string): ActionResult;
   startNow(paseo: PaseoApi, taskId: string): Promise<ActionResult>;
   retry(taskId: string): ActionResult;
+  /** "Mark done" on a held plan step: the steps that wait on it may start. */
+  skip(taskId: string): ActionResult;
+  previewPlan(paseo: PaseoApi, input: PlanInput): Promise<PlanPreview>;
+  addPlan(paseo: PaseoApi, input: PlanInput): Promise<ActionResult>;
+  removePlan(planId: string): ActionResult;
+  /** Whether an agent's changes are an open Review inbox item (the inbox is created after the queue). */
+  setReviewLookup(inReview: (agentId: string) => boolean): void;
+  /** A turn summary was saved or something else a step's status reads changed. */
+  refresh(): void;
   /** Re-reads projects and profiles for the form. */
   refreshCatalog(paseo: PaseoApi): Promise<void>;
   onChange(listener: () => void): () => void;
@@ -87,6 +132,7 @@ export function createTaskQueue(
   catalog: CatalogService,
   settings: () => QueueSettings,
   log: PluginLogger,
+  needs: NeedsStore,
   now: () => number = Date.now,
 ): TaskQueue {
   const listeners = new Set<() => void>();
@@ -98,12 +144,77 @@ export function createTaskQueue(
   let dispatching = false;
   let again = false;
   let stopped = false;
+  let inReview: (agentId: string) => boolean = () => false;
 
   const tasks = () => store.state.queue;
 
   function changed(): void {
     store.changed();
+    syncHolds();
     for (const listener of listeners) listener();
+  }
+
+  function planContext(): PlanContext {
+    return {
+      now: now(),
+      outcome(task) {
+        if (!task.agentId) return "pending";
+        const since = task.startedAt ?? 0;
+        const latest = [...store.state.summaries].reverse().find((summary) => summary.agentId === task.agentId && summary.endedAt >= since);
+        if (!latest) return "pending";
+        return {
+          failedChecks: latest.checks.filter((check) => !check.passed).map((check) => check.command),
+          question: latest.question,
+        };
+      },
+      busy(agentId) {
+        const entry = registry.get(LOCAL, agentId);
+        return entry !== undefined && SLOT_STATUSES.has(entry.status);
+      },
+      inReview: (agentId) => inReview(agentId),
+    };
+  }
+
+  function states(): Map<string, StepState> {
+    return stepStates(tasks(), planContext());
+  }
+
+  /**
+   * One Held card per plan step that did not finish cleanly while queued steps wait on it. The card
+   * closes when the step is retried, marked done, fixed in its chat, or nothing waits on it any more.
+   */
+  function syncHolds(): void {
+    const current = states();
+    const wanted = new Map<string, { task: QueueTask; note: string; count: number }>();
+    for (const task of tasks()) {
+      if (!task.planId) continue;
+      const state = current.get(task.id);
+      if (state?.status !== "held" || !state.own) continue;
+      const steps = planSteps([task], tasks(), current)[0];
+      if (!steps || steps.blocks === 0) continue;
+      wanted.set(`${HELD_KEY_PREFIX}${task.id}`, { task, note: state.note ?? "Did not finish cleanly", count: steps.blocks });
+    }
+    for (const [key, { task, note, count }] of wanted) {
+      const plan = store.state.plans.find((candidate) => candidate.id === task.planId);
+      const title = `${task.step ? `${task.step} ` : ""}${task.title}: ${note}`;
+      const detail = `Holds ${count} step${count === 1 ? "" : "s"} of ${plan ? `"${plan.name}"` : "its plan"}. Retry it, fix it in its chat, or Mark done to let them start.`;
+      needs.raiseKeyed(key, task.agentId ?? `task:${task.id}`, task.title, [], title, detail, "held");
+    }
+    for (const item of needs.list()) {
+      if (item.kind !== "held" || item.resolvedAt !== null || !item.key || wanted.has(item.key)) continue;
+      const taskId = item.key.slice(HELD_KEY_PREFIX.length);
+      const task = tasks().find((candidate) => candidate.id === taskId);
+      // Working again in its chat, or its new result is still being read: keep the card until it's known.
+      if (task && task.state === "finished" && !task.skipped && current.get(task.id)?.status === "running") continue;
+      const resolution = !task
+        ? "Removed from the queue"
+        : task.skipped
+          ? "Marked done; the steps after it can start"
+          : current.get(task.id)?.status === "held"
+            ? "Nothing waits on it any more"
+            : "Finished cleanly; the steps after it can start";
+      needs.resolve(item.id, resolution);
+    }
   }
 
   function agents() {
@@ -118,6 +229,7 @@ export function createTaskQueue(
     task.state = state;
     task.finishedAt = now();
     task.outcome = outcome;
+    if (task.agentId) task.branch = registry.get(LOCAL, task.agentId)?.branch ?? task.branch;
     fingerprints.delete(task.id);
     log.info(FEATURE, `Task ${state}: ${task.title}`, { taskId: task.id, agentId: task.agentId, outcome });
     changed();
@@ -138,6 +250,8 @@ export function createTaskQueue(
     task.startedBy = startedBy;
     task.overLimit = overLimit;
     task.outcome = null;
+    // A plan step branches off the step it builds on, so its review and PR stack on that branch.
+    if (task.dependsOn.length > 0) task.baseRef = baseRefFor(task, tasks()) ?? task.baseRef;
     changed();
     // On disk before the create call, so a restart mid-call never sends it again.
     await store.flush();
@@ -180,12 +294,20 @@ export function createTaskQueue(
     }
     dispatching = true;
     try {
+      // A step's result may have been read (or its grace period ended) since the last change.
+      syncHolds();
       do {
         again = false;
+        const refused = new Set<string>();
         for (;;) {
           const free = freeSlots(settings().slotLimit, holders());
-          const task = nextTask(tasks());
+          const current = states();
+          const task = nextTask(tasks(), (candidate) => !refused.has(candidate.id) && (current.get(candidate.id)?.status ?? "ready") === "ready");
           if (free <= 0 || !task) break;
+          if (!(await parentsReady(task))) {
+            refused.add(task.id);
+            continue;
+          }
           await launch(api, task, "queue", false);
         }
       } while (again);
@@ -194,6 +316,34 @@ export function createTaskQueue(
     } finally {
       dispatching = false;
     }
+  }
+
+  /**
+   * Last check before a plan step starts: the steps it builds on have their work committed. Reads
+   * each parent's branch and `git status` (read only). Uncommitted changes hold the step.
+   */
+  async function parentsReady(task: QueueTask): Promise<boolean> {
+    let ready = true;
+    for (const id of task.dependsOn) {
+      const parent = tasks().find((candidate) => candidate.id === id);
+      if (!parent || parent.state !== "finished" || !parent.agentId) continue;
+      const cwd = registry.get(LOCAL, parent.agentId)?.cwd;
+      if (!cwd) continue;
+      const branch = await branchOf(cwd);
+      if (branch && branch !== parent.branch) parent.branch = branch;
+      if (parent.skipped) continue;
+      const dirty = await isDirty(cwd);
+      if (dirty && !parent.uncommitted) {
+        parent.uncommitted = true;
+        log.info(FEATURE, `Holding steps after ${parent.title}: uncommitted changes`, { taskId: parent.id, cwd });
+        changed();
+      }
+      if (dirty) ready = false;
+    }
+    if (ready && task.dependsOn.length > 0 && !baseRefFor(task, tasks())) {
+      log.warn(FEATURE, `No branch found for the step ${task.title} builds on; starting from the plan's base`, { taskId: task.id });
+    }
+    return ready;
   }
 
   function scheduleDispatch(): void {
@@ -241,7 +391,31 @@ export function createTaskQueue(
         finish(task, "stopped", `Stop failed (${error instanceof Error ? error.message : String(error)}); slot freed after ${minutes} min with no file changes`);
       }
     }
+    // Steps held for uncommitted changes: let them go once the work is committed.
+    for (const task of tasks()) {
+      if (task.state !== "finished" || !task.uncommitted || !task.agentId) continue;
+      const cwd = registry.get(LOCAL, task.agentId)?.cwd;
+      if (!cwd) continue;
+      if ((await isDirty(cwd)) === false) {
+        task.uncommitted = false;
+        task.branch = (await branchOf(cwd)) ?? task.branch;
+        log.info(FEATURE, `Work committed: ${task.title}`, { taskId: task.id });
+        changed();
+        void dispatch();
+      }
+    }
     if (pruneHistory(tasks(), at)) changed();
+    prunePlans(at);
+  }
+
+  function prunePlans(at: number): void {
+    const kept = store.state.plans.filter((plan) =>
+      tasks().some((task) => task.planId === plan.id) || at - plan.createdAt < KEEP_HISTORY_MS,
+    );
+    if (kept.length !== store.state.plans.length) {
+      store.state.plans = kept;
+      changed();
+    }
   }
 
   /** After a restart: tasks left "starting" are matched to their agent, never sent again. */
@@ -310,6 +484,42 @@ export function createTaskQueue(
     return tasks().find((task) => task.id === taskId);
   }
 
+  function planViews(): PlanView[] {
+    const current = states();
+    return store.state.plans
+      .map((plan) => {
+        // File order, also after a Retry moved a step to the end of the queue.
+        const steps = tasks()
+          .filter((task) => task.planId === plan.id)
+          .sort((a, b) => (a.step ?? "").localeCompare(b.step ?? "", "en", { numeric: true }));
+        return { plan, steps: planSteps(steps, tasks(), current) };
+      })
+      .filter((view) => view.steps.length > 0);
+  }
+
+  /** Short labels of queued tasks that wait on this one directly. */
+  function waitingOn(taskId: string): string[] {
+    return tasks()
+      .filter((task) => task.state === "queued" && task.dependsOn.includes(taskId))
+      .map((task) => task.step ?? task.title);
+  }
+
+  async function readPlan(paseo: PaseoApi, input: PlanInput) {
+    await catalog.read(paseo);
+    let project = catalog.project(input.projectKey);
+    if (!project) {
+      await catalog.read(paseo, true);
+      project = catalog.project(input.projectKey);
+    }
+    if (!project) return { ok: false as const, message: "That project is no longer on this host." };
+    const baseRef = input.baseRef?.trim() || null;
+    const folder = await readSpecFolder(project.path, input.folder, baseRef);
+    if (!folder.ok) return { ok: false as const, message: folder.message };
+    const plan = planSpecs(folder.files.map((file) => ({ file: file.file, head: file.head })));
+    const byName = new Map(folder.files.map((file) => [file.file, file]));
+    return { ok: true as const, project, baseRef, folder, plan, byName };
+  }
+
   return {
     start(paseo) {
       if (api) return;
@@ -338,7 +548,15 @@ export function createTaskQueue(
         slotLimit: current.slotLimit,
         unattendedStopMinutes: current.unattendedStopMinutes,
         holders: holders(),
-        tasks: orderForDisplay(tasks(), at),
+        tasks: orderForDisplay(
+          tasks().filter((task) => !task.planId),
+          at,
+        ),
+        plans: planViews(),
+        ...(() => {
+          const next = describeNext(tasks(), states(), { busy: holders().length, limit: current.slotLimit, dispatcherReady: api !== null });
+          return { nextUp: { text: next.text, tone: next.tone }, readyOrder: next.readyOrder };
+        })(),
         projects: cached.projects.map((project) => ({ key: project.id, label: project.name, detail: project.path })),
         profiles: cached.profiles,
         catalogError: cached.error,
@@ -380,14 +598,22 @@ export function createTaskQueue(
         workspaceId: null,
         lastChangeAt: null,
         outcome: null,
+        planId: null,
+        step: null,
+        specPath: null,
+        dependsOn: [],
+        branch: null,
+        skipped: false,
+        uncommitted: false,
       };
       tasks().push(task);
       log.info(FEATURE, `Queued: ${task.title}`, { taskId: task.id, project: project.name, profile: profile.label });
       changed();
-      const position = tasks().filter((candidate) => candidate.state === "queued").length;
+      const current = states();
+      const position = tasks().filter((candidate) => candidate.state === "queued" && current.get(candidate.id)?.status === "ready").length;
       const startsNow = api !== null && position === 1 && freeSlots(settings().slotLimit, holders()) > 0;
       void dispatch();
-      return { ok: true, message: startsNow ? "Queued. Starting now." : `Queued, position ${position}.` };
+      return { ok: true, message: startsNow ? "Queued. Starting now." : position === 1 ? "Queued. It starts next, when a slot frees up." : `Queued, ${position} in line.` };
     },
 
     remove(taskId) {
@@ -395,6 +621,14 @@ export function createTaskQueue(
       if (!task) return { ok: false, message: "That task no longer exists." };
       if (task.state === "starting" || task.state === "running") {
         return { ok: false, message: "It is running. Archive or stop its agent in Paseo instead." };
+      }
+      if (task.state !== "queued" && isNeeded(task, tasks())) {
+        return { ok: false, message: `${waitingOn(task.id).join(", ")} still wait${waitingOn(task.id).length === 1 ? "s" : ""} on it. Mark it done or remove those first.` };
+      }
+      // Steps that waited on a removed queued step wait on what it waited on.
+      for (const other of tasks()) {
+        if (!other.dependsOn.includes(taskId)) continue;
+        other.dependsOn = [...new Set(other.dependsOn.flatMap((id) => (id === taskId ? task.dependsOn : [id])))];
       }
       store.state.queue = tasks().filter((candidate) => candidate.id !== taskId);
       changed();
@@ -410,6 +644,9 @@ export function createTaskQueue(
     async startNow(paseo, taskId) {
       const task = find(taskId);
       if (!task || task.state !== "queued") return { ok: false, message: "Only a queued task can be started." };
+      const state = states().get(task.id);
+      if (state && state.status !== "ready") return { ok: false, message: `${state.note ?? "It waits for another step"}. It starts when that step finishes cleanly.` };
+      if (!(await parentsReady(task))) return { ok: false, message: "A step it builds on has uncommitted changes. Commit them in its chat, or Mark it done." };
       const limit = settings().slotLimit;
       const used = holders().length;
       const overLimit = used >= limit;
@@ -420,12 +657,19 @@ export function createTaskQueue(
 
     retry(taskId) {
       const task = find(taskId);
-      if (!task || (task.state !== "failed" && task.state !== "stopped")) return { ok: false, message: "Only a failed or stopped task can be retried." };
+      const heldStep = task?.planId && task.state === "finished" && !task.skipped && states().get(task.id)?.status === "held";
+      if (!task || (task.state !== "failed" && task.state !== "stopped" && !heldStep)) return { ok: false, message: "Only a failed, stopped or held task can be retried." };
       // Back to the end of the queue as a fresh attempt; the old agent and worktree stay as they are.
+      const newId = randomUUID();
       store.state.queue = tasks().filter((candidate) => candidate.id !== taskId);
+      // Steps that waited on the old run wait on the new one.
+      for (const other of tasks()) other.dependsOn = other.dependsOn.map((id) => (id === taskId ? newId : id));
       tasks().push({
         ...task,
         state: "queued",
+        branch: null,
+        skipped: false,
+        uncommitted: false,
         attempt: task.attempt + 1,
         startedAt: null,
         finishedAt: null,
@@ -435,11 +679,135 @@ export function createTaskQueue(
         workspaceId: null,
         lastChangeAt: null,
         outcome: null,
-        id: randomUUID(),
+        id: newId,
       });
       changed();
       void dispatch();
       return { ok: true, message: "Queued again at the end." };
+    },
+
+    skip(taskId) {
+      const task = find(taskId);
+      if (!task || task.state === "queued" || task.state === "starting" || task.state === "running") {
+        return { ok: false, message: "Only a step that has stopped running can be marked done." };
+      }
+      task.skipped = true;
+      task.uncommitted = false;
+      if (task.agentId) task.branch = registry.get(LOCAL, task.agentId)?.branch ?? task.branch;
+      log.info(FEATURE, `Marked done: ${task.title}`, { taskId: task.id, branch: task.branch });
+      changed();
+      void dispatch();
+      const next = waitingOn(task.id);
+      return { ok: true, message: next.length > 0 ? `Marked done. ${next.join(", ")} can start.` : "Marked done." };
+    },
+
+    async previewPlan(paseo, input) {
+      const read = await readPlan(paseo, input);
+      if (!read.ok) return { ok: false, message: read.message, folder: input.folder, specs: [], warnings: [] };
+      const { plan, byName, folder } = read;
+      const uncommitted = plan.specs.filter((spec) => !byName.get(spec.file)?.committed).length;
+      const warnings = [...plan.warnings];
+      if (uncommitted > 0) {
+        warnings.push(
+          `${uncommitted} spec${uncommitted === 1 ? " is" : "s are"} not committed on ${read.baseRef ?? "the current branch"}, so ${uncommitted === 1 ? "its" : "their"} text goes into the prompt. Commit them to keep the prompt short.`,
+        );
+      }
+      return {
+        ok: plan.errors.length === 0,
+        message: plan.errors.length > 0 ? plan.errors.join(" ") : null,
+        folder: folder.folder,
+        specs: plan.specs.map((spec) => ({
+          file: spec.file,
+          step: spec.step,
+          title: spec.title,
+          after: spec.after.map((index) => plan.specs[index]?.step ?? "?"),
+          committed: byName.get(spec.file)?.committed ?? false,
+        })),
+        warnings,
+      };
+    },
+
+    async addPlan(paseo, input) {
+      const read = await readPlan(paseo, input);
+      if (!read.ok) return { ok: false, message: read.message };
+      const { plan, byName, folder, project, baseRef } = read;
+      if (plan.errors.length > 0) return { ok: false, message: plan.errors.join(" ") };
+      const profile = catalog.cached().profiles.find((choice) => choice.key === input.profileKey);
+      if (!profile) return { ok: false, message: "That agent profile is no longer on this host." };
+      const planId = randomUUID();
+      const name = folder.folder === "." ? project.name : folder.folder;
+      const ids = plan.specs.map(() => randomUUID());
+      const created: QueueTask[] = [];
+      for (const [index, spec] of plan.specs.entries()) {
+        const file = byName.get(spec.file);
+        if (!file) continue;
+        const prompt = specPrompt({
+          specPath: file.relativePath,
+          step: spec.step,
+          index,
+          total: plan.specs.length,
+          planName: name,
+          buildsOn: spec.after.map((parent) => ({ step: plan.specs[parent]?.step ?? "", specPath: byName.get(plan.specs[parent]?.file ?? "")?.relativePath ?? "" })),
+          inlineText: file.committed ? null : await readSpecText(file.absolutePath),
+        });
+        created.push({
+          id: ids[index] as string,
+          title: spec.title,
+          prompt,
+          projectId: project.id,
+          projectName: project.name,
+          projectPath: project.path,
+          baseRef,
+          profileKey: profile.key,
+          profileLabel: profile.label,
+          state: "queued",
+          createdAt: now(),
+          attempt: 1,
+          startedAt: null,
+          finishedAt: null,
+          startedBy: null,
+          overLimit: false,
+          agentId: null,
+          workspaceId: null,
+          lastChangeAt: null,
+          outcome: null,
+          planId,
+          step: spec.step,
+          specPath: file.relativePath,
+          dependsOn: spec.after.map((parent) => ids[parent] as string),
+          branch: null,
+          skipped: false,
+          uncommitted: false,
+        });
+      }
+      store.state.plans.push({ id: planId, name, projectName: project.name, folder: folder.folder, createdAt: now() });
+      tasks().push(...created);
+      log.info(FEATURE, `Queued plan "${name}": ${created.length} steps`, { planId, project: project.name, profile: profile.label, baseRef });
+      changed();
+      void dispatch();
+      const ready = created.filter((task) => task.dependsOn.length === 0).length;
+      return { ok: true, message: `Queued ${created.length} specs from ${folder.folder}. ${ready} can start now; the rest wait for the specs before them.` };
+    },
+
+    removePlan(planId) {
+      const plan = store.state.plans.find((candidate) => candidate.id === planId);
+      if (!plan) return { ok: false, message: "That plan no longer exists." };
+      const queued = tasks().filter((task) => task.planId === planId && task.state === "queued");
+      store.state.queue = tasks().filter((task) => !(task.planId === planId && task.state === "queued"));
+      for (const other of tasks()) other.dependsOn = other.dependsOn.filter((id) => !queued.some((task) => task.id === id));
+      if (!tasks().some((task) => task.planId === planId)) store.state.plans = store.state.plans.filter((candidate) => candidate.id !== planId);
+      log.info(FEATURE, `Removed plan "${plan.name}"`, { planId, removed: queued.length });
+      changed();
+      return { ok: true, message: `Removed ${queued.length} queued step${queued.length === 1 ? "" : "s"}. Running and finished ones stay.` };
+    },
+
+    setReviewLookup(lookup) {
+      inReview = lookup;
+    },
+
+    refresh() {
+      changed();
+      scheduleDispatch();
     },
 
     async refreshCatalog(paseo) {

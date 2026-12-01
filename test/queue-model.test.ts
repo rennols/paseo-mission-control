@@ -26,6 +26,13 @@ function task(id: string, partial: Partial<QueueTask> = {}): QueueTask {
     workspaceId: null,
     lastChangeAt: null,
     outcome: null,
+    planId: null,
+    step: null,
+    specPath: null,
+    dependsOn: [],
+    branch: null,
+    skipped: false,
+    uncommitted: false,
     ...partial,
   };
 }

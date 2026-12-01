@@ -2,7 +2,22 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { DEFAULT_CHAT_SETTINGS, chatSettings, chatSettingsWatch, type ChatSettings } from "./shared/chat";
 import { dismissNeed, extendTime, liveWatch, needsCountWatch, respondPermission, rowBadgesWatch, sendHint } from "./shared/live";
 import { overnightReportWatch } from "./shared/report";
-import { addTask, commitAndOpenPr, inboxWatch, moveTaskUp, queueWatch, removeTask, retryTask, sendBack, startTaskNow, workCountWatch } from "./shared/queue";
+import {
+  addPlan,
+  addTask,
+  commitAndOpenPr,
+  inboxWatch,
+  moveTaskUp,
+  previewPlan,
+  queueWatch,
+  removePlan,
+  removeTask,
+  retryTask,
+  sendBack,
+  skipTask,
+  startTaskNow,
+  workCountWatch,
+} from "./shared/queue";
 import {
   DEFAULT_QUEUE_SETTINGS,
   DEFAULT_WATCHDOG_SETTINGS,
@@ -108,6 +123,8 @@ export default function contribute(server: PluginServerContext) {
     (summary, root) => {
       work.changed();
       radar.noteTurn(summary, root);
+      // A plan step's status reads its last turn's checks and question.
+      queue.refresh();
     },
     () => settings.collisionRadar !== "off",
   );
@@ -123,8 +140,9 @@ export default function contribute(server: PluginServerContext) {
   );
 
   const catalog = createCatalog();
-  const queue = createTaskQueue(paseo, registry, store, catalog, () => queueLimits, log);
+  const queue = createTaskQueue(paseo, registry, store, catalog, () => queueLimits, log, needs);
   const inbox = createInbox(paseo, registry, store, { taskForAgent: (agentId) => queue.taskForAgent(agentId) }, log);
+  queue.setReviewLookup((agentId) => store.state.inbox.some((item) => item.agentId === agentId && item.state === "open"));
   const report = () =>
     buildReport({
       now: Date.now(),
@@ -239,6 +257,22 @@ export default function contribute(server: PluginServerContext) {
   paseo.handle(retryTask, async (input, { paseo: api }) => {
     paseo.capture(api);
     return queue.retry(input.taskId);
+  });
+  paseo.handle(skipTask, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return queue.skip(input.taskId);
+  });
+  paseo.handle(previewPlan, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return queue.previewPlan(api, input);
+  });
+  paseo.handle(addPlan, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return queue.addPlan(api, input);
+  });
+  paseo.handle(removePlan, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return queue.removePlan(input.planId);
   });
   paseo.handle(commitAndOpenPr, async (input, { paseo: api }) => {
     paseo.capture(api);
