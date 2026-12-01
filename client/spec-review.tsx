@@ -3,7 +3,9 @@
  * side is yours to tick (tap once for a tick, again for a cross, again to clear); any line takes a
  * comment typed as a change request, an open question or a note. Hints from the plugin point at
  * lines worth a second look and never change anything. When you're done, send your comments to
- * the spec agent, or approve the spec and mark it ready.
+ * the spec agent, or approve it: that writes `status: approved` and `approved_by: owner, <date>`,
+ * and opens only when every check is ticked, no change request is unsent and no open question or
+ * dependency is left. The plugin never approves on its own.
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
@@ -13,8 +15,9 @@ import { Pressable, TextInput as RNTextInput, Text, View } from "react-native";
 import {
   REVIEW_CHECKS,
   specReviewUpdate,
+  specApprove,
   specSendComments,
-  specSetStatus,
+  targetLabel,
   type ReviewComment,
   type ReviewSection,
   type SpecEntry,
@@ -23,7 +26,7 @@ import {
   type SpecTarget,
 } from "../shared/specs";
 import { FONT, LineIcon, tint } from "./parts";
-import { StoryText, TextButton, useAction } from "./spec-parts";
+import { IdChip, MarkdownBlock, StoryText, TextButton, extraFor, useAction } from "./spec-parts";
 
 const KINDS: { id: ReviewComment["kind"]; label: string; icon: "list-tree" | "message-square" | "message-square-text" }[] = [
   { id: "change", label: "Change request", icon: "list-tree" },
@@ -31,21 +34,24 @@ const KINDS: { id: ReviewComment["kind"]; label: string; icon: "list-tree" | "me
   { id: "note", label: "Note only", icon: "message-square-text" },
 ];
 
-export function targetName(target: string): string {
-  if (target === "goal") return "Goal";
-  const story = /^story:(\d+)$/.exec(target);
-  if (story) return `Story ${Number(story[1]) + 1}`;
-  const accept = /^accept:(\d+)$/.exec(target);
-  if (accept) return `Accept. ${Number(accept[1]) + 1}`;
-  return target;
+export function targetName(target: string, spec?: SpecEntry | null): string {
+  return targetLabel(target, spec);
 }
 
-/** All seven ticked, and no change request left unsent. */
-export function canApprove(review: SpecReview | null): boolean {
-  if (!review) return false;
-  const allTicked = REVIEW_CHECKS.every((check) => review.checks[check.id] === "yes");
-  const openChanges = review.comments.some((comment) => comment.kind === "change" && comment.sentAt === null);
-  return allTicked && !openChanges;
+/** What still stands between the owner and Approve, in words; empty when it can open. */
+export function approveBlockers(review: SpecReview | null, spec: Pick<SpecEntry, "questions">): string[] {
+  const out: string[] = [];
+  const ticked = REVIEW_CHECKS.filter((check) => review?.checks[check.id] === "yes").length;
+  if (ticked < REVIEW_CHECKS.length) out.push(`${REVIEW_CHECKS.length - ticked} of ${REVIEW_CHECKS.length} checks not ticked`);
+  const changes = (review?.comments ?? []).filter((comment) => comment.kind === "change" && comment.sentAt === null).length;
+  if (changes > 0) out.push(changes === 1 ? "1 change request not sent" : `${changes} change requests not sent`);
+  if (spec.questions.length > 0) out.push(spec.questions.length === 1 ? "1 open row" : `${spec.questions.length} open rows`);
+  return out;
+}
+
+/** Every check ticked, no change request left unsent and no open question or dependency. */
+export function canApprove(review: SpecReview | null, spec: Pick<SpecEntry, "questions"> = { questions: [] }): boolean {
+  return !!review && approveBlockers(review, spec).length === 0;
 }
 
 function Hint({ theme, hint }: { theme: PluginTheme; hint: SpecHint }) {
@@ -87,7 +93,7 @@ export function SpecReviewPage({ theme, spec, review, compact }: { theme: Plugin
   const c = theme.colors;
   const update = useRpc(specReviewUpdate);
   const sendComments = useRpc(specSendComments);
-  const setStatus = useRpc(specSetStatus);
+  const approve = useRpc(specApprove);
   const { busy, run } = useAction();
   const [composing, setComposing] = useState<{ target: SpecTarget; quote: string; kind: ReviewComment["kind"]; text: string } | null>(null);
 
@@ -98,7 +104,30 @@ export function SpecReviewPage({ theme, spec, review, compact }: { theme: Plugin
   const unsent = comments.filter((comment) => comment.sentAt === null);
   const hintsFor = (target: string) => spec.hints.filter((hint) => hint.target === target);
   const general = spec.hints.filter((hint) => hint.target === null);
-  const firstUnread = (["goal", "stories", "acceptance", "questions", "order"] as ReviewSection[]).find((section) => !read.has(section));
+  const scope = extraFor(spec, "scope");
+  const data = extraFor(spec, "data");
+  const risks = extraFor(spec, "risks");
+  // Only the sections this spec has; the template adds FR, data, UI, scope and risks.
+  const shown: ReviewSection[] = [
+    "goal",
+    ...(scope ? (["scope"] as const) : []),
+    "stories",
+    ...(spec.requirements.length > 0 ? (["requirements"] as const) : []),
+    ...(data ? (["data"] as const) : []),
+    ...(spec.surfaces.length > 0 ? (["ui"] as const) : []),
+    "acceptance",
+    ...(risks ? (["risks"] as const) : []),
+    "questions",
+    "order",
+  ];
+  const firstUnread = shown.find((section) => !read.has(section));
+  const box = (section: ReviewSection, title: string, children: ReactNode, count?: number) => (
+    <SectionBox key={section} theme={theme} title={title} count={count} read={read.has(section)} current={firstUnread === section} onRead={() => toggleRead(section)}>
+      {children}
+    </SectionBox>
+  );
+  const blockers = approveBlockers(review, spec);
+  const approved = spec.fileStatus === "approved" || spec.fileStatus === "implementing" || spec.fileStatus === "done";
   const ticked = REVIEW_CHECKS.filter((check) => review?.checks[check.id] === "yes").length;
 
   const patch = (body: Parameters<typeof update>[0]["patch"]) => void run("patch", () => update({ key: spec.key, patch: body }), true);
@@ -112,7 +141,7 @@ export function SpecReviewPage({ theme, spec, review, compact }: { theme: Plugin
       <View key={key} style={{ gap: 4 }}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Comment on ${targetName(target)}`}
+          accessibilityLabel={`Comment on ${targetName(target, spec)}`}
           onPress={() => setComposing({ target, quote, kind: "change", text: "" })}
           style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", gap: 8, alignItems: "flex-start", paddingVertical: 3, paddingHorizontal: 6, marginHorizontal: -6, borderRadius: 6, backgroundColor: mine.length > 0 ? tint(c.accent, 0.1) : hovered ? tint(c.foreground, 0.04) : "transparent" })}
         >
@@ -139,7 +168,7 @@ export function SpecReviewPage({ theme, spec, review, compact }: { theme: Plugin
             <RNTextInput
               autoFocus
               multiline
-              accessibilityLabel={`Comment on ${targetName(target)}`}
+              accessibilityLabel={`Comment on ${targetName(target, spec)}`}
               value={composing.text}
               onChangeText={(text) => setComposing({ ...composing, text })}
               placeholder="What's wrong, or what should it say?"
@@ -188,54 +217,137 @@ export function SpecReviewPage({ theme, spec, review, compact }: { theme: Plugin
       {general.map((hint) => (
         <Hint key={hint.text} theme={theme} hint={hint} />
       ))}
-      <SectionBox theme={theme} title="Goal" read={read.has("goal")} current={firstUnread === "goal"} onRead={() => toggleRead("goal")}>
-        {line("goal", spec.goal ?? "", <Text style={{ color: spec.goal ? c.foreground : c.foregroundMuted, fontSize: 14, lineHeight: 22 }}>{spec.goal ?? "No goal paragraph."}</Text>)}
-      </SectionBox>
-      <SectionBox theme={theme} title="User stories" count={spec.stories.length} read={read.has("stories")} current={firstUnread === "stories"} onRead={() => toggleRead("stories")}>
-        {spec.stories.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>None listed.</Text> : null}
-        {spec.stories.map((story, index) => {
-          const body = spec.storyBodies[index] ?? null;
-          return line(
-            `story:${index}`,
-            body ? `${story}: ${body}` : story,
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              <Text style={{ color: c.foregroundMuted, fontSize: 14, lineHeight: 21, width: 18 }}>{index + 1}.</Text>
-              <View style={{ flex: 1, gap: 2 }}>
-                {body ? <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>{story}</Text> : null}
-                <StoryText theme={theme} text={body ?? story} />
+      {box("goal", spec.template ? "Problem and outcome" : "Goal", line("goal", spec.goal ?? "", <Text style={{ color: spec.goal ? c.foreground : c.foregroundMuted, fontSize: 14, lineHeight: 22 }}>{spec.goal ?? "Nothing written yet."}</Text>))}
+      {scope ? box("scope", scope.title, <MarkdownBlock theme={theme} lines={scope.lines} compact={compact} />) : null}
+      {box(
+        "stories",
+        "User stories",
+        <>
+          {spec.stories.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>None listed.</Text> : null}
+          {spec.stories.map((story, index) => {
+            const body = spec.storyBodies[index] ?? null;
+            const id = spec.storyIds[index];
+            return line(
+              `story:${index}`,
+              body ? `${story}: ${body}` : story,
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                {id ? <View style={{ paddingTop: 2 }}><IdChip theme={theme} id={id} /></View> : <Text style={{ color: c.foregroundMuted, fontSize: 14, lineHeight: 21, width: 18 }}>{index + 1}.</Text>}
+                <View style={{ flex: 1, gap: 2 }}>
+                  {body ? <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>{story}</Text> : null}
+                  <StoryText theme={theme} text={body ?? story} />
+                </View>
+              </View>,
+              `${index}-${story}`,
+            );
+          })}
+        </>,
+        spec.stories.length,
+      )}
+      {spec.requirements.length > 0
+        ? box(
+            "requirements",
+            "Functional requirements",
+            spec.requirements.map((fr, index) =>
+              line(
+                `fr:${index}`,
+                `${fr.id}: ${fr.title}`,
+                <View style={{ gap: 4 }}>
+                  <View style={{ flexDirection: "row", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                    <IdChip theme={theme} id={fr.id} tone="strong" />
+                    <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>{fr.title}</Text>
+                    {fr.serves.map((id) => (
+                      <IdChip key={id} theme={theme} id={id} />
+                    ))}
+                  </View>
+                  {fr.text ? <Text style={{ color: c.foreground, fontSize: 13.5, lineHeight: 20 }}>{fr.text}</Text> : null}
+                </View>,
+                fr.id,
+              ),
+            ),
+            spec.requirements.length,
+          )
+        : null}
+      {data ? box("data", data.title, <MarkdownBlock theme={theme} lines={data.lines} compact={compact} />) : null}
+      {spec.surfaces.length > 0
+        ? box(
+            "ui",
+            "UI design",
+            spec.surfaces.map((ui, index) =>
+              line(
+                `ui:${index}`,
+                `${ui.id}: ${ui.title}`,
+                <View style={{ gap: 4 }}>
+                  <View style={{ flexDirection: "row", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                    <IdChip theme={theme} id={ui.id} tone="strong" />
+                    <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>{ui.title}</Text>
+                    <IdChip theme={theme} id={ui.mockup ? "Mockup" : "No mockup yet"} tone={ui.mockup ? "plain" : "warn"} />
+                  </View>
+                  {ui.text && ui.mockup ? <Text style={{ color: c.foreground, fontSize: 13.5, lineHeight: 20 }}>{ui.text}</Text> : null}
+                </View>,
+                ui.id,
+              ),
+            ),
+            spec.surfaces.length,
+          )
+        : null}
+      {box(
+        "acceptance",
+        "Acceptance criteria",
+        <>
+          {spec.acceptance.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>None listed.</Text> : null}
+          {spec.acceptance.map((text, index) => {
+            const id = spec.acceptIds[index];
+            const proof = spec.acceptProof[index] ?? null;
+            const covers = spec.acceptCovers[index] ?? [];
+            return line(
+              `accept:${index}`,
+              text,
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                {id ? <View style={{ paddingTop: 2 }}><IdChip theme={theme} id={id} /></View> : <Text style={{ color: c.foregroundMuted, fontSize: 14, lineHeight: 21, width: 18 }}>{index + 1}.</Text>}
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={{ color: c.foreground, fontSize: 14, lineHeight: 21 }}>{text}</Text>
+                  {id ? (
+                    <View style={{ flexDirection: "row", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                      {covers.map((ref) => (
+                        <IdChip key={ref} theme={theme} id={ref} />
+                      ))}
+                      <LineIcon name="flask-conical" size={12} color={proof ? c.foregroundMuted : c.statusWarning} />
+                      <Text style={{ flex: 1, color: proof ? c.foregroundMuted : c.statusWarning, fontSize: FONT.meta }}>{proof ?? "Not proven yet"}</Text>
+                    </View>
+                  ) : null}
+                </View>
+              </View>,
+              `${index}-${text}`,
+            );
+          })}
+        </>,
+        spec.acceptance.length,
+      )}
+      {risks ? box("risks", risks.title, <MarkdownBlock theme={theme} lines={risks.lines} compact={compact} />) : null}
+      {box(
+        "questions",
+        spec.template ? "Open questions and dependencies" : "Open questions",
+        <>
+          {spec.questions.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>Nothing open.</Text> : null}
+          {spec.questions.map((question) => (
+            <View key={question.id} style={{ flexDirection: "row", gap: 8, alignItems: "flex-start" }}>
+              <View style={{ paddingTop: 2 }}>
+                <IdChip theme={theme} id={question.id.length <= 6 ? question.id : question.dependency ? "Dep." : "Q"} tone="warn" />
               </View>
-            </View>,
-            `${index}-${story}`,
-          );
-        })}
-      </SectionBox>
-      <SectionBox theme={theme} title="Acceptance criteria" count={spec.acceptance.length} read={read.has("acceptance")} current={firstUnread === "acceptance"} onRead={() => toggleRead("acceptance")}>
-        {spec.acceptance.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>None listed.</Text> : null}
-        {spec.acceptance.map((text, index) =>
-          line(
-            `accept:${index}`,
-            text,
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              <Text style={{ color: c.foregroundMuted, fontSize: 14, lineHeight: 21, width: 18 }}>{index + 1}.</Text>
-              <Text style={{ flex: 1, color: c.foreground, fontSize: 14, lineHeight: 21 }}>{text}</Text>
-            </View>,
-            `${index}-${text}`,
-          ),
-        )}
-      </SectionBox>
-      <SectionBox theme={theme} title="Open questions" count={spec.questions.length} read={read.has("questions")} current={firstUnread === "questions"} onRead={() => toggleRead("questions")}>
-        {spec.questions.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>None.</Text> : null}
-        {spec.questions.map((question) => (
-          <Text key={question.id} style={{ color: c.foreground, fontSize: 14, lineHeight: 21 }}>
-            • {question.text}
-          </Text>
-        ))}
-      </SectionBox>
-      <SectionBox theme={theme} title="Order" read={read.has("order")} current={firstUnread === "order"} onRead={() => toggleRead("order")}>
+              <Text style={{ flex: 1, color: c.foreground, fontSize: 14, lineHeight: 21 }}>{question.text}</Text>
+            </View>
+          ))}
+          {spec.decisions.length > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{spec.decisions.length === 1 ? "1 resolved" : `${spec.decisions.length} resolved`}</Text> : null}
+        </>,
+        spec.questions.length,
+      )}
+      {box(
+        "order",
+        "Order",
         <Text style={{ color: c.foregroundMuted, fontSize: 14, lineHeight: 21 }}>
           Waits for {spec.waitsFor.length === 0 ? "nothing" : spec.waitsFor.map((key) => key.split("/").pop()).join(", ")}. Unblocks {spec.unblocks.length === 0 ? "nothing" : spec.unblocks.map((key) => key.split("/").pop()).join(", ")}.
-        </Text>
-      </SectionBox>
+        </Text>,
+      )}
     </View>
   );
 
@@ -284,10 +396,14 @@ export function SpecReviewPage({ theme, spec, review, compact }: { theme: Plugin
         {comments.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, lineHeight: 17 }}>Tap any line of the spec to comment on it.</Text> : null}
         {comments.slice(-8).map((comment) => (
           <View key={comment.id} style={{ flexDirection: "row", gap: 8 }}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600", width: 58 }}>{targetName(comment.target)}</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600", width: 58 }}>{targetName(comment.target, spec)}</Text>
             <Text style={{ flex: 1, color: comment.sentAt ? c.foregroundMuted : c.foreground, fontSize: 12.5, lineHeight: 17 }} numberOfLines={3}>
               {comment.text}
             </Text>
+            {/* Also here: a comment whose line left the spec has no other place to be removed. */}
+            <Pressable accessibilityRole="button" accessibilityLabel={`Remove comment on ${targetName(comment.target, spec)}`} onPress={() => patch({ op: "uncomment", commentId: comment.id })} style={{ paddingTop: 2 }}>
+              <LineIcon name="x" size={12} color={c.foregroundMuted} />
+            </Pressable>
           </View>
         ))}
       </View>
@@ -303,12 +419,13 @@ export function SpecReviewPage({ theme, spec, review, compact }: { theme: Plugin
         <TextButton
           theme={theme}
           icon="check"
-          label={spec.fileStatus === "ready" ? "Already marked ready" : "Approve and mark ready"}
-          disabled={!canApprove(review) || spec.fileStatus === "ready" || busy !== null}
-          accessibilityLabel="Approve and mark ready. Needs every check ticked and no unsent change requests."
-          onPress={() => void run("approve", () => setStatus({ projectId: spec.projectId, path: spec.path, status: "ready" }))}
+          label={approved ? `Approved${spec.meta.approvedBy ? ` by ${spec.meta.approvedBy}` : ""}` : "Approve spec"}
+          disabled={approved || spec.fileStatus === "cancelled" || blockers.length > 0 || busy !== null}
+          accessibilityLabel="Approve spec. Writes status approved and approved_by. Needs every check ticked, no unsent change requests and no open rows."
+          onPress={() => void run("approve", () => approve({ projectId: spec.projectId, path: spec.path, editedAt: spec.editedAt }))}
         />
-        {!canApprove(review) && spec.fileStatus !== "ready" ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>Approve opens once all {REVIEW_CHECKS.length} are ticked and no change request is unsent.</Text> : null}
+        {!approved && blockers.length > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>Approve opens when nothing is left: {blockers.join(", ")}.</Text> : null}
+        {!approved && blockers.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>Writes approved_by: owner, today. Not committed.</Text> : null}
       </View>
     </View>
   );

@@ -20,7 +20,7 @@ import type { PluginLogger } from "../log";
 import { LOCAL, type Registry } from "../live/registry";
 import type { CatalogService, LaunchConfig } from "../queue/catalog";
 import type { StateStore } from "../state/store";
-import { ASK_PROMPTS, commentsMessage, firstMessage, foldTimeline, specPreamble } from "./agent-text";
+import { askPrompt, commentsMessage, firstMessage, foldTimeline, specPreamble } from "./agent-text";
 import { extractProposal, lineDiff, trimDiff } from "./model";
 import type { ReviewService } from "./review";
 import type { SpecsService } from "./specs";
@@ -247,11 +247,11 @@ export function createSpecChat(deps: {
       };
     },
     send,
-    ask: (api, key, ask) => send(api, key, "spec", ASK_PROMPTS[ask]),
+    ask: (api, key, ask) => send(api, key, "spec", askPrompt(ask, specs.find(key)?.spec.template ?? false)),
     async sendComments(api, key) {
       const comments = reviews.unsent(key);
       if (comments.length === 0) return { ok: false, message: "No unsent comments." };
-      const result = await send(api, key, "spec", commentsMessage(comments));
+      const result = await send(api, key, "spec", commentsMessage(comments, specs.find(key)?.spec));
       if (result.ok) {
         reviews.markSent(key, comments.map((comment) => comment.id), now());
         return { ok: true, message: comments.length === 1 ? "Sent 1 comment to the spec agent." : `Sent ${comments.length} comments to the spec agent.` };

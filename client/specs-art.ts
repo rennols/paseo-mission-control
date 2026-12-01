@@ -3,19 +3,19 @@
  * problem triangle, story dots and the map's links. Pure functions of plain data and theme colours,
  * unit tested in test/specs-art.test.ts.
  *
- * Status is never colour alone: draft is a dashed ring, ready a plain ring, implementing a spinner
- * arc, review a ring with an eye, done a filled disc with a tick, superseded a struck-through ring,
+ * Status is never colour alone: draft is a dashed ring, approved a plain ring, implementing a
+ * spinner arc, review a ring with an eye, done a filled disc with a tick, cancelled a struck ring,
  * a problem a triangle with "!". The UI puts words beside them.
  */
 import type { SpecStatus } from "../shared/specs";
 
 export interface SpecPalette {
   draft: string;
-  ready: string;
+  approved: string;
   implementing: string;
   review: string;
   done: string;
-  superseded: string;
+  cancelled: string;
   warn: string;
   line: string;
   doneLine: string;
@@ -35,12 +35,12 @@ export function specShape(palette: SpecPalette, status: SpecStatus, r: number, c
   switch (status) {
     case "draft":
       return `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r - 1)}" fill="none" stroke="${palette.draft}" stroke-width="1.6" stroke-dasharray="${n(r * 0.28)} ${n(r * 0.42)}"/>`;
-    case "ready":
-      return `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r - 1)}" fill="none" stroke="${palette.ready}" stroke-width="1.6"/>`;
+    case "approved":
+      return `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r - 1)}" fill="none" stroke="${palette.approved}" stroke-width="1.6"/>`;
     case "review":
       return `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r - 1)}" fill="none" stroke="${palette.review}" stroke-width="1.6"/><path d="M${n(cx - r * 0.62)} ${n(cy)} Q${n(cx)} ${n(cy - r * 0.62)} ${n(cx + r * 0.62)} ${n(cy)} Q${n(cx)} ${n(cy + r * 0.62)} ${n(cx - r * 0.62)} ${n(cy)} Z" fill="none" stroke="${palette.review}" stroke-width="1.2"/><circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r * 0.2)}" fill="${palette.review}"/>`;
-    case "superseded":
-      return `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r - 1)}" fill="none" stroke="${palette.superseded}" stroke-width="1.6"/><path d="M${n(cx - r * 0.55)} ${n(cy + r * 0.55)} L${n(cx + r * 0.55)} ${n(cy - r * 0.55)}" stroke="${palette.superseded}" stroke-width="1.6" stroke-linecap="round"/>`;
+    case "cancelled":
+      return `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r - 1)}" fill="none" stroke="${palette.cancelled}" stroke-width="1.6"/><path d="M${n(cx - r * 0.55)} ${n(cy + r * 0.55)} L${n(cx + r * 0.55)} ${n(cy - r * 0.55)}" stroke="${palette.cancelled}" stroke-width="1.6" stroke-linecap="round"/>`;
     case "implementing":
       return `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r - 1.2)}" fill="none" stroke="${palette.implementing}" stroke-opacity="0.22" stroke-width="2"/><path d="M${n(cx)} ${n(cy - r + 1.2)} A${n(r - 1.2)} ${n(r - 1.2)} 0 0 1 ${n(cx + r - 1.2)} ${n(cy)}" fill="none" stroke="${palette.implementing}" stroke-width="2" stroke-linecap="round"/>`;
     case "done":
@@ -77,9 +77,9 @@ export function storyDotsSvg(palette: SpecPalette, count: number, status: SpecSt
   for (let i = 0; i < shown; i++) {
     const cx = 1 + r + i * (2 * r + gap);
     const cy = height / 2;
-    if (status === "done" || status === "superseded") body += `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r)}" fill="${status === "done" ? palette.done : palette.superseded}"/>`;
+    if (status === "done" || status === "cancelled") body += `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r)}" fill="${status === "done" ? palette.done : palette.cancelled}"/>`;
     else if (status === "implementing" || status === "review") body += `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r - 0.7)}" fill="${palette.bg}" stroke="${palette.implementing}" stroke-width="1.4"/>`;
-    else body += `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r - 0.7)}" fill="none" stroke="${status === "draft" ? palette.draft : palette.ready}" stroke-width="1.3"${status === "draft" ? ' stroke-dasharray="1.6 1.4"' : ""}/>`;
+    else body += `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r - 0.7)}" fill="none" stroke="${status === "draft" ? palette.draft : palette.approved}" stroke-width="1.3"${status === "draft" ? ' stroke-dasharray="1.6 1.4"' : ""}/>`;
   }
   return { svg: doc(width, height, body), width, height };
 }

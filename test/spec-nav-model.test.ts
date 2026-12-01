@@ -6,7 +6,7 @@ function spec(file: string, extra: Partial<SpecEntry> = {}): SpecEntry {
   const num = /(\d+)/.exec(file)?.[1] ?? "0";
   return {
     key: `p:${file}`, projectId: "p", path: `docs/specs/${file}`, file, num, id: `SPEC-${num}`, scope: num.length === 4 ? num.slice(0, 2) : null,
-    supersededBy: null, title: file, fileStatus: "ready", status: "ready", stage: null, stageSince: null, agentId: null, goal: null,
+    supersededBy: null, title: file, fileStatus: "approved", status: "approved", stage: null, stageSince: null, agentId: null, goal: null,
     stories: [], acceptance: [], waitsFor: [], unblocks: [], prs: [], problems: [], editedAt: 1, storyBodies: [], questions: [],
     decisions: [], hints: [], storyCount: 0, questionCount: 0, hintCount: 0, slim: true, ...extra,
   };
@@ -37,7 +37,7 @@ describe("spec navigator", () => {
       ["11", 2, true, false],
       ["12", 4, false, true],
     ]);
-    expect(counts(specs)).toMatchObject({ done: 2, draft: 1, ready: 1, implementing: 1, review: 1 });
+    expect(counts(specs)).toMatchObject({ done: 2, draft: 1, approved: 1, implementing: 1, review: 1 });
   });
 
   it("searches every word across id, title and project", () => {

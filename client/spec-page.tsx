@@ -31,13 +31,13 @@ import {
   type SpecStatus,
 } from "../shared/specs";
 import { FONT, LineIcon, MONO, formatElapsed, tint } from "./parts";
-import { ProjectDot, SpecGlyph, StageGlyph, StoryText, TextButton, Warn, ago, useAction } from "./spec-parts";
+import { IdChip, MarkdownBlock, ProjectDot, SpecGlyph, StageGlyph, StoryText, TextButton, Warn, ago, extraFor, useAction } from "./spec-parts";
 import { SpecQuestions } from "./spec-questions";
 import { SpecReviewPage } from "./spec-review";
 
 export type PageMode = "read" | "questions" | "review" | "changes" | "edit";
 
-const LIFECYCLE: SpecStatus[] = ["draft", "ready", "implementing", "review", "done"];
+const LIFECYCLE: SpecStatus[] = ["draft", "review", "approved", "implementing", "done"];
 const REFACTORS: SpecAsk[] = ["split", "testable", "gaps"];
 
 type Item = { spec: SpecEntry; project: SpecProject };
@@ -66,7 +66,7 @@ function Heading({ theme, children, right }: { theme: PluginTheme; children: Rea
 /** Draft → Ready → Implementing → Review → Done, with where this spec is. */
 function Lifecycle({ theme, spec, compact }: { theme: PluginTheme; spec: SpecEntry; compact: boolean }) {
   const c = theme.colors;
-  const at = spec.status === "superseded" ? -1 : LIFECYCLE.indexOf(spec.status);
+  const at = spec.status === "cancelled" ? -1 : LIFECYCLE.indexOf(spec.status);
   return (
     <View accessible accessibilityLabel={`Lifecycle: ${SPEC_STATUS_LABEL[spec.status]}`} style={{ flexDirection: "row", alignItems: "center", marginTop: 18 }}>
       {LIFECYCLE.map((status, index) => {
@@ -181,6 +181,33 @@ export function SpecPage({
   const pad = compact ? 14 : 32;
   const proposal = chat?.who === "spec" ? chat.proposal : null;
   const moved = spec.status !== spec.fileStatus;
+  const meta = spec.meta;
+  const metaItems: { icon: Parameters<typeof LineIcon>[0]["name"]; label: string; text: string; warn?: boolean }[] = [];
+  if (spec.template || meta.approvedBy) {
+    metaItems.push(meta.approvedBy ? { icon: "check", label: "Approved by", text: meta.approvedBy } : { icon: "shield", label: "Approved by", text: "not approved", warn: spec.fileStatus === "approved" });
+  }
+  if (meta.brief) metaItems.push({ icon: "file", label: "Brief", text: meta.brief });
+  if (meta.design.length > 0 || meta.designApproved) metaItems.push({ icon: "eye", label: "Design", text: `${meta.design.length === 1 ? "1 file" : `${meta.design.length} files`}${meta.designApproved ? `, approved ${meta.designApproved}` : ", not approved"}` });
+  if (meta.contract) metaItems.push({ icon: "arrow-left-right", label: "Contract", text: meta.contract });
+  if (meta.prd) metaItems.push({ icon: "files", label: "PRD", text: meta.prd });
+  if (meta.designSystem && spec.surfaces.length > 0) metaItems.push({ icon: "columns-3", label: "Design system", text: meta.designSystem });
+  const metaRow =
+    metaItems.length > 0 ? (
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 16 }}>
+        {metaItems.map((item) => (
+          <View key={item.label} accessible accessibilityLabel={`${item.label}: ${item.text}`} style={{ flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%", height: 26, paddingHorizontal: 9, borderRadius: 7, borderWidth: 1, borderColor: item.warn ? tint(c.statusWarning, 0.5) : c.border }}>
+            <LineIcon name={item.icon} size={12} color={item.warn ? c.statusWarning : c.foregroundMuted} />
+            <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{item.label}</Text>
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: item.warn ? c.statusWarning : c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+              {item.text}
+            </Text>
+          </View>
+        ))}
+      </View>
+    ) : null;
+  const scope = extraFor(spec, "scope");
+  const data = extraFor(spec, "data");
+  const risks = extraFor(spec, "risks");
 
   async function startEdit() {
     try {
@@ -345,20 +372,22 @@ export function SpecPage({
                     <Pressable
                       key={status}
                       accessibilityRole="menuitem"
-                      accessibilityLabel={`Mark ${SPEC_STATUS_LABEL[status].toLowerCase()}`}
+                      accessibilityLabel={status === "approved" ? "Approve in Review spec" : `Mark ${SPEC_STATUS_LABEL[status].toLowerCase()}`}
                       disabled={status === spec.fileStatus}
                       onPress={() => {
                         setMenu(null);
-                        void run(status, () => setStatus({ projectId: spec.projectId, path: spec.path, status }));
+                        // Approval is the owner's word with a name and a date: it lives in Review spec.
+                        if (status === "approved") onMode("review");
+                        else void run(status, () => setStatus({ projectId: spec.projectId, path: spec.path, status }));
                       }}
                       style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 9, padding: 8, borderRadius: 7, backgroundColor: hovered ? c.surface2 : "transparent", opacity: status === spec.fileStatus ? 0.5 : 1 })}
                     >
                       <SpecGlyph theme={theme} status={status} size={14} />
                       <Text style={{ color: c.foreground, fontSize: FONT.body }}>{SPEC_STATUS_LABEL[status]}</Text>
-                      {status === spec.fileStatus ? <Text style={{ marginLeft: "auto", color: c.foregroundMuted, fontSize: FONT.meta }}>now</Text> : null}
+                      {status === spec.fileStatus ? <Text style={{ marginLeft: "auto", color: c.foregroundMuted, fontSize: FONT.meta }}>now</Text> : status === "approved" ? <Text style={{ marginLeft: "auto", color: c.foregroundMuted, fontSize: FONT.meta }}>in Review spec</Text> : null}
                     </Pressable>
                   ))}
-                  <Text style={{ color: c.foregroundMuted, fontSize: 11.5, padding: 8 }}>Writes the status line. You commit it.</Text>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 11.5, padding: 8, maxWidth: 240 }}>Writes the status line. Back to draft or review clears approved_by. You commit it.</Text>
                 </View>
               ) : null}
             </View>
@@ -373,6 +402,12 @@ export function SpecPage({
               <LineIcon name="user-round" size={13} color={c.foregroundMuted} />
               <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{spec.stories.length}</Text>
             </Fact>
+            {spec.requirements.length > 0 ? (
+              <Fact theme={theme} label={`${spec.requirements.length} functional requirements`}>
+                <LineIcon name="list" size={13} color={c.foregroundMuted} />
+                <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{spec.requirements.length}</Text>
+              </Fact>
+            ) : null}
             <Fact theme={theme} label={`${spec.acceptance.length} acceptance lines`}>
               <LineIcon name="check" size={13} color={c.foregroundMuted} />
               <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{spec.acceptance.length}</Text>
@@ -390,7 +425,8 @@ export function SpecPage({
               </Fact>
             ))}
           </View>
-          {spec.status !== "superseded" ? <Lifecycle theme={theme} spec={spec} compact={compact} /> : null}
+          {spec.status !== "cancelled" ? <Lifecycle theme={theme} spec={spec} compact={compact} /> : null}
+          {metaRow}
 
           {proposal ? (
             <Pressable accessibilityRole="button" onPress={() => onMode("changes")} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 18, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: tint(c.accent, 0.5), backgroundColor: hovered ? tint(c.accent, 0.12) : tint(c.accent, 0.07) })}>
@@ -419,8 +455,15 @@ export function SpecPage({
             </Pressable>
           ) : null}
 
-          <Heading theme={theme}>Goal</Heading>
-          <Text style={{ color: spec.goal ? c.foreground : c.foregroundMuted, fontSize: 15, lineHeight: 24 }}>{spec.goal ?? "No goal paragraph yet."}</Text>
+          <Heading theme={theme}>{spec.template ? "Problem and outcome" : "Goal"}</Heading>
+          <Text style={{ color: spec.goal ? c.foreground : c.foregroundMuted, fontSize: 15, lineHeight: 24 }}>{spec.goal ?? "Nothing written yet."}</Text>
+
+          {scope ? (
+            <>
+              <Heading theme={theme}>{scope.title}</Heading>
+              <MarkdownBlock theme={theme} lines={scope.lines} compact={compact} />
+            </>
+          ) : null}
 
           <Heading theme={theme} right={<Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{spec.stories.length}</Text>}>
             User stories
@@ -430,7 +473,13 @@ export function SpecPage({
             const body = spec.storyBodies[index] ?? null;
             return (
               <View key={`${index}-${story}`} style={{ flexDirection: "row", gap: 12, paddingVertical: 10, borderTopWidth: index === 0 ? 0 : 1, borderTopColor: c.border }}>
-                <Text style={{ width: 20, color: c.foregroundMuted, fontSize: 13, fontFamily: MONO, paddingTop: 2 }}>{index + 1}</Text>
+                {spec.storyIds[index] ? (
+                  <View style={{ paddingTop: 2 }}>
+                    <IdChip theme={theme} id={spec.storyIds[index] as string} />
+                  </View>
+                ) : (
+                  <Text style={{ width: 20, color: c.foregroundMuted, fontSize: 13, fontFamily: MONO, paddingTop: 2 }}>{index + 1}</Text>
+                )}
                 <View style={{ flex: 1, gap: 3 }}>
                   {body ? <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>{story}</Text> : null}
                   <StoryText theme={theme} text={body ?? story} />
@@ -439,26 +488,106 @@ export function SpecPage({
             );
           })}
 
+          {spec.requirements.length > 0 ? (
+            <>
+              <Heading theme={theme} right={<Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{spec.requirements.length}</Text>}>
+                Functional requirements
+              </Heading>
+              {spec.requirements.map((fr, index) => (
+                <View key={fr.id + index} style={{ gap: 4, paddingVertical: 10, borderTopWidth: index === 0 ? 0 : 1, borderTopColor: c.border }}>
+                  <View style={{ flexDirection: "row", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                    <IdChip theme={theme} id={fr.id} tone="strong" />
+                    <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>{fr.title}</Text>
+                    {fr.serves.length > 0 ? <LineIcon name="arrow-right" size={11} color={c.foregroundMuted} /> : null}
+                    {fr.serves.map((id) => (
+                      <IdChip key={id} theme={theme} id={id} />
+                    ))}
+                  </View>
+                  {fr.text ? <Text style={{ color: c.foreground, fontSize: 13.5, lineHeight: 20 }}>{fr.text}</Text> : null}
+                </View>
+              ))}
+            </>
+          ) : null}
+
+          {data ? (
+            <>
+              <Heading theme={theme}>{data.title}</Heading>
+              <MarkdownBlock theme={theme} lines={data.lines} compact={compact} />
+            </>
+          ) : null}
+
+          {spec.surfaces.length > 0 ? (
+            <>
+              <Heading theme={theme} right={<Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{spec.surfaces.filter((ui) => ui.mockup).length} of {spec.surfaces.length} drawn</Text>}>
+                UI design
+              </Heading>
+              {spec.surfaces.map((ui, index) => (
+                <View key={ui.id + index} style={{ gap: 4, paddingVertical: 8 }}>
+                  <View style={{ flexDirection: "row", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                    <IdChip theme={theme} id={ui.id} tone="strong" />
+                    <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>{ui.title}</Text>
+                    <IdChip theme={theme} id={ui.mockup ? "Mockup" : "No mockup yet"} tone={ui.mockup ? "plain" : "warn"} />
+                  </View>
+                  {ui.text && ui.mockup ? <Text style={{ color: c.foreground, fontSize: 13.5, lineHeight: 20 }}>{ui.text}</Text> : null}
+                </View>
+              ))}
+            </>
+          ) : null}
+
           <Heading theme={theme} right={<Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{spec.acceptance.length}</Text>}>
             Acceptance criteria
           </Heading>
           {spec.acceptance.length === 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>None yet.</Text> : null}
-          {spec.acceptance.map((line, index) => (
-            <View key={`${index}-${line}`} style={{ flexDirection: "row", gap: 10, paddingVertical: 5 }}>
-              <View style={{ width: 15, height: 15, marginTop: 3, borderRadius: 4, borderWidth: 1.5, borderColor: c.border }} />
-              <Text style={{ flex: 1, color: c.foreground, fontSize: 14, lineHeight: 22 }}>{line}</Text>
-            </View>
-          ))}
+          {spec.acceptance.map((line, index) => {
+            const id = spec.acceptIds[index];
+            const proof = spec.acceptProof[index] ?? null;
+            return (
+              <View key={`${index}-${line}`} style={{ flexDirection: "row", gap: 10, paddingVertical: 5 }}>
+                {id ? (
+                  <View style={{ paddingTop: 2 }}>
+                    <IdChip theme={theme} id={id} />
+                  </View>
+                ) : (
+                  <View style={{ width: 15, height: 15, marginTop: 3, borderRadius: 4, borderWidth: 1.5, borderColor: c.border }} />
+                )}
+                <View style={{ flex: 1, gap: 3 }}>
+                  <Text style={{ color: c.foreground, fontSize: 14, lineHeight: 22 }}>{line}</Text>
+                  {id ? (
+                    <View style={{ flexDirection: "row", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                      {(spec.acceptCovers[index] ?? []).map((ref) => (
+                        <IdChip key={ref} theme={theme} id={ref} />
+                      ))}
+                      <LineIcon name="flask-conical" size={12} color={proof ? c.foregroundMuted : c.statusWarning} />
+                      <Text style={{ flex: 1, color: proof ? c.foregroundMuted : c.statusWarning, fontSize: FONT.meta }}>{proof ?? "Not proven yet"}</Text>
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+            );
+          })}
           {spec.acceptance.length > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5, marginTop: 4 }}>Mission Control never ticks these. Check them yourself when you review the work.</Text> : null}
+
+          {risks ? (
+            <>
+              <Heading theme={theme}>{risks.title}</Heading>
+              <MarkdownBlock theme={theme} lines={risks.lines} compact={compact} />
+            </>
+          ) : null}
 
           {spec.questions.length > 0 ? (
             <>
-              <Heading theme={theme} right={<TextButton theme={theme} label={`Answer ${spec.questions.length}`} onPress={() => onMode("questions")} />}>
-                Open questions
+              <Heading theme={theme} right={<TextButton theme={theme} label={`Resolve ${spec.questions.length}`} onPress={() => onMode("questions")} />}>
+                {spec.template ? "Open questions and dependencies" : "Open questions"}
               </Heading>
               {spec.questions.map((question) => (
                 <View key={question.id} style={{ flexDirection: "row", gap: 10, paddingVertical: 4 }}>
-                  <LineIcon name="message-square" size={14} color={c.foregroundMuted} />
+                  {spec.template ? (
+                    <View style={{ paddingTop: 2 }}>
+                      <IdChip theme={theme} id={question.id} tone="warn" />
+                    </View>
+                  ) : (
+                    <LineIcon name={question.dependency ? "lock" : "message-square"} size={14} color={c.foregroundMuted} />
+                  )}
                   <Text style={{ flex: 1, color: c.foreground, fontSize: 14, lineHeight: 21 }}>
                     {question.text}
                     {question.recommended !== null ? <Text style={{ color: c.foregroundMuted }}>  Recommended: {question.options[question.recommended]}</Text> : null}
@@ -470,7 +599,7 @@ export function SpecPage({
 
           {spec.decisions.length > 0 ? (
             <>
-              <Heading theme={theme}>Decisions</Heading>
+              <Heading theme={theme}>{spec.template ? "Resolved" : "Decisions"}</Heading>
               {spec.decisions.map((decision, index) => (
                 <View key={`${index}-${decision}`} style={{ flexDirection: "row", gap: 10, paddingVertical: 4 }}>
                   <LineIcon name="check" size={14} color={c.statusSuccess} />

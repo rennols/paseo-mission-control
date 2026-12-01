@@ -13,7 +13,7 @@ import { FONT, LineIcon, MONO, formatElapsed, tint } from "./parts";
 import { ProjectDot, ProjectTag, SpecGlyph, StageGlyph, Warn, specPalette } from "./spec-parts";
 import { counts, modules, needsYou, search, working, type Module, type NavItem } from "./spec-nav-model";
 
-const BAR_ORDER: SpecStatus[] = ["done", "review", "implementing", "ready", "draft", "superseded"];
+const BAR_ORDER: SpecStatus[] = ["done", "implementing", "approved", "review", "draft", "cancelled"];
 
 function Bar({ theme, specs, width }: { theme: PluginTheme; specs: readonly SpecEntry[]; width?: number }) {
   const c = theme.colors;
@@ -22,11 +22,11 @@ function Bar({ theme, specs, width }: { theme: PluginTheme; specs: readonly Spec
   const n = counts(specs);
   const color: Record<SpecStatus, string> = {
     done: palette.done,
-    review: palette.review,
+    review: tint(c.foreground, 0.22),
     implementing: palette.implementing,
-    ready: tint(c.foreground, 0.35),
+    approved: tint(c.foreground, 0.35),
     draft: tint(c.foreground, 0.14),
-    superseded: tint(c.foreground, 0.1),
+    cancelled: tint(c.foreground, 0.1),
   };
   return (
     <View

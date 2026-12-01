@@ -67,7 +67,43 @@ export function readFrontMatter(head: string): FrontMatter {
       if (raw.trim() === "" || raw.trim() === "[]") result.after = [];
     }
   }
+  // The spec template keeps dependencies in its "Open questions and dependencies" table, not in
+  // after:. Without after:, the SPEC-NNNN refs in that table's question column are the order.
+  if (result.after === null) {
+    const own = /^\s*id\s*:\s*["']?(SPEC-?\d+)/im.exec(match[1] ?? "")?.[1]?.toUpperCase().replace(/^SPEC-?/, "") ?? null;
+    const refs = tableDependencies(head.slice(match[0].length));
+    if (refs !== null) result.after = refs.filter((ref) => ref.replace(/^SPEC-/, "") !== own);
+  }
   return result;
+}
+
+/** SPEC-NNNN refs in the first column after ID of the "Open questions and dependencies" table; null without one. */
+export function tableDependencies(body: string): string[] | null {
+  const lines = body.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/);
+  const start = lines.findIndex((line) => /^#{2,6}\s+open\s+questions?\s+and\s+dependenc/i.test(line.trim()));
+  if (start < 0) return null;
+  const refs: string[] = [];
+  let header: string[] | null = null;
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = (lines[i] ?? "").trim();
+    if (/^#{1,6}\s/.test(line)) break;
+    if (!line.startsWith("|")) {
+      if (header) break;
+      continue;
+    }
+    const cells = line.replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+    if (!header) {
+      header = cells.map((cell) => cell.toLowerCase());
+      continue;
+    }
+    if (/^:?-{2,}/.test(cells[0] ?? "")) continue;
+    const at = header.findIndex((cell) => /question|dependency/.test(cell));
+    for (const ref of (cells[at >= 0 ? at : 1] ?? "").toUpperCase().match(/\bSPEC-?\d+\b/g) ?? []) {
+      const norm = ref.replace(/^SPEC-?/, "SPEC-");
+      if (!refs.includes(norm)) refs.push(norm);
+    }
+  }
+  return header ? refs : null;
 }
 
 function unquote(text: string): string {

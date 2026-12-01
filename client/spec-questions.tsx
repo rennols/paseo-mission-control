@@ -1,7 +1,8 @@
 /**
  * Open questions, answered in one go. Each question shows its answers with the recommended one
  * marked and why; you pick one or write your own, add a note if you like, then "Resolve N and write
- * to spec" moves them to the spec's Decisions list. "Pick all recommended" fills in the rest.
+ * to spec" writes them: in the template's "Open questions and dependencies" table the row gets
+ * Status resolved and the answer in Resolution; in a free-form spec they move to Decisions. "Pick all recommended" fills in the rest.
  * Nothing is written until you press Resolve.
  */
 import type { PluginTheme } from "@getpaseo/plugin";
@@ -45,9 +46,11 @@ export function SpecQuestions({ theme, spec, compact }: { theme: PluginTheme; sp
   if (questions.length === 0) {
     return (
       <View style={{ padding: compact ? 16 : 32, gap: 8 }}>
-        <Text style={{ color: c.foreground, fontSize: FONT.title, fontWeight: "600" }}>No open questions</Text>
+        <Text style={{ color: c.foreground, fontSize: FONT.title, fontWeight: "600" }}>{spec.template ? "Every row is resolved" : "No open questions"}</Text>
         <Text style={{ color: c.foregroundMuted, fontSize: FONT.body, maxWidth: 520, lineHeight: 20 }}>
-          Questions are the list under "Open questions" in the spec. Answers you resolve here move to its Decisions list.
+          {spec.template
+            ? "Open rows of the Open questions and dependencies table show here. The owner approves the spec only when every row is resolved."
+            : 'Questions are the list under "Open questions" in the spec. Answers you resolve here move to its Decisions list.'}
         </Text>
       </View>
     );
@@ -58,7 +61,7 @@ export function SpecQuestions({ theme, spec, compact }: { theme: PluginTheme; sp
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: compact ? 14 : 32, paddingTop: 18, gap: 14, maxWidth: 840 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <Text style={{ color: c.foreground, fontSize: 17, fontWeight: "650" as never, flex: 1 }}>
-            {questions.length === 1 ? "1 open question" : `${questions.length} open questions`}
+            {spec.template ? (questions.length === 1 ? "1 open row" : `${questions.length} open rows`) : questions.length === 1 ? "1 open question" : `${questions.length} open questions`}
           </Text>
           {withRecommendation.length > 0 ? (
             <TextButton
@@ -81,8 +84,9 @@ export function SpecQuestions({ theme, spec, compact }: { theme: PluginTheme; sp
             <View key={question.id} style={{ gap: 10, paddingVertical: 14, borderTopWidth: index === 0 ? 0 : 1, borderTopColor: c.border }}>
               <View style={{ flexDirection: "row", gap: 10, alignItems: "flex-start" }}>
                 <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", backgroundColor: answer ? c.statusSuccess : c.surface2 }}>
-                  {answer ? <LineIcon name="check" size={13} color={c.surface0} /> : <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "700" }}>{index + 1}</Text>}
+                  {answer ? <LineIcon name="check" size={13} color={c.surface0} /> : question.dependency ? <LineIcon name="lock" size={11} color={c.foregroundMuted} /> : <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "700" }}>{index + 1}</Text>}
                 </View>
+                {spec.template && question.id.length <= 8 ? <Text style={{ color: c.foregroundMuted, fontSize: 13, fontWeight: "600", lineHeight: 22 }}>{question.id}</Text> : null}
                 <Text style={{ flex: 1, color: c.foreground, fontSize: 15, fontWeight: "600", lineHeight: 22 }}>{question.text}</Text>
               </View>
               <View style={{ paddingLeft: 32, gap: 7 }}>

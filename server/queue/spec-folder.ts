@@ -11,7 +11,8 @@ import { open, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { MAX_SPECS } from "./plan";
 
-const HEAD_BYTES = 8 * 1024;
+// Enough for the spec template's Open questions and dependencies table near the end of the file.
+const HEAD_BYTES = 64 * 1024;
 export const MAX_INLINE_CHARS = 15_000;
 const GIT_TIMEOUT_MS = 5_000;
 

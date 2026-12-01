@@ -3,15 +3,16 @@
  * host, read by the server and pushed to the app. Plain Zod values only: this module is imported by
  * both the daemon and the app.
  *
- * A spec's status lives in its front matter: `status: draft`, `ready`, `implementing`, `review`,
- * `done` or `superseded`. No status means ready. While a queued task works on a draft or ready spec,
+ * A spec's status lives in its front matter, in the order of the spec template: `draft`, `review`
+ * (the spec is being reviewed), `approved` (by the owner; `approved_by:` says who and when),
+ * `implementing`, `done` or `cancelled`. No status means draft. While a queued task works on a spec,
  * the plugin shows it as implementing (or review) with the task's stage, without writing the file.
  */
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 /** Written to the file, in lifecycle order. */
-export const SPEC_STATUSES = ["draft", "ready", "implementing", "review", "done", "superseded"] as const;
+export const SPEC_STATUSES = ["draft", "review", "approved", "implementing", "done", "cancelled"] as const;
 export const SpecFileStatusSchema = z.enum(SPEC_STATUSES);
 export type SpecFileStatus = z.output<typeof SpecFileStatusSchema>;
 
@@ -21,16 +22,16 @@ export type SpecStatus = SpecFileStatus;
 
 export const SPEC_STATUS_LABEL: Record<SpecStatus, string> = {
   draft: "Draft",
-  ready: "Ready",
+  review: "In review",
+  approved: "Approved",
   implementing: "Implementing",
-  review: "Review",
   done: "Done",
-  superseded: "Superseded",
+  cancelled: "Cancelled",
 };
 
 /** Finished one way or another: listed last and folded. */
 export function isClosed(status: SpecStatus): boolean {
-  return status === "done" || status === "superseded";
+  return status === "done" || status === "cancelled";
 }
 
 /** Where the spec's queued task stands. */
@@ -61,6 +62,8 @@ export const SpecQuestionSchema = z.object({
   /** Index into `options`, or null when nothing is recommended. */
   recommended: z.number().int().nullable(),
   reason: z.string().nullable(),
+  /** A row of the template's "Open questions and dependencies" table that names another spec. */
+  dependency: z.boolean().default(false),
 });
 export type SpecQuestion = z.output<typeof SpecQuestionSchema>;
 
@@ -69,12 +72,29 @@ export const SpecTargetSchema = z.union([
   z.literal("goal"),
   z.string().regex(/^story:\d+$/),
   z.string().regex(/^accept:\d+$/),
+  z.string().regex(/^fr:\d+$/),
+  z.string().regex(/^ui:\d+$/),
 ]);
 export type SpecTarget = z.output<typeof SpecTargetSchema>;
 
+type LabelSource = Partial<Pick<SpecEntry, "storyIds" | "acceptIds" | "requirements" | "surfaces" | "template">>;
+
+/** "US-02", "AC-01", "FR-03", "UI-01" when the spec has ids; "Story 2" and so on when it doesn't. */
+export function targetLabel(target: string, spec?: LabelSource | null): string {
+  if (target === "goal") return spec?.template ? "Problem and outcome" : "Goal";
+  const match = /^(story|accept|fr|ui):(\d+)$/.exec(target);
+  if (!match) return target;
+  const index = Number(match[2]);
+  const kind = match[1];
+  if (kind === "story") return spec?.storyIds?.[index] ?? `Story ${index + 1}`;
+  if (kind === "accept") return spec?.acceptIds?.[index] ?? `Acceptance ${index + 1}`;
+  if (kind === "fr") return spec?.requirements?.[index]?.id ?? `FR ${index + 1}`;
+  return spec?.surfaces?.[index]?.id ?? `UI ${index + 1}`;
+}
+
 export const SpecHintSchema = z.object({
   target: SpecTargetSchema.nullable(),
-  kind: z.enum(["vague", "uncovered", "form", "overlap", "questions", "empty"]),
+  kind: z.enum(["vague", "uncovered", "form", "overlap", "questions", "empty", "proof", "unserved"]),
   text: z.string(),
 });
 export type SpecHint = z.output<typeof SpecHintSchema>;
@@ -131,6 +151,34 @@ export const SpecEntrySchema = z.object({
   hintCount: z.number().int().default(0),
   /** True in `specs.watch`: the text fields above are left out. */
   slim: z.boolean().default(false),
+  // The spec template (docs/specs with US, FR, UI, AC and O ids). Empty for free-form specs.
+  /** "US-01" per story, lined up with `stories`; empty strings for list or heading stories. */
+  storyIds: z.array(z.string()).default([]),
+  /** "AC-01" per acceptance line, the ids in its Covers cell and its "How it is proven" cell. */
+  acceptIds: z.array(z.string()).default([]),
+  acceptCovers: z.array(z.array(z.string())).default([]),
+  acceptProof: z.array(z.string().nullable()).default([]),
+  /** `### FR-01: name` blocks with their `Serves:` line. */
+  requirements: z.array(z.object({ id: z.string(), title: z.string(), serves: z.array(z.string()), text: z.string().nullable() })).default([]),
+  /** `### UI-01: name` blocks under UI Design. `mockup` is false while the block says "No mockup yet". */
+  surfaces: z.array(z.object({ id: z.string(), title: z.string(), text: z.string().nullable(), mockup: z.boolean() })).default([]),
+  /** Other sections worth reading as written: scope, data and integration, risks. Comments removed. */
+  extras: z.array(z.object({ title: z.string(), lines: z.array(z.string()) })).default([]),
+  /** Template front matter. Null when the file doesn't say. */
+  meta: z
+    .object({
+      specId: z.string().nullable(),
+      approvedBy: z.string().nullable(),
+      brief: z.string().nullable(),
+      design: z.array(z.string()),
+      designApproved: z.string().nullable(),
+      contract: z.string().nullable(),
+      prd: z.string().nullable(),
+      designSystem: z.string().nullable(),
+    })
+    .default({ specId: null, approvedBy: null, brief: null, design: [], designApproved: null, contract: null, prd: null, designSystem: null }),
+  /** Uses the template's tables (stories, acceptance, open questions). */
+  template: z.boolean().default(false),
 });
 export type SpecEntry = z.output<typeof SpecEntrySchema>;
 
@@ -177,6 +225,16 @@ export const specRead = defineRpc({
   output: z.object({ ok: z.boolean(), message: z.string(), text: z.string(), editedAt: z.number() }),
 });
 
+/**
+ * The owner's approval: writes `status: approved` and `approved_by: owner, <date>`. Refused while an
+ * open question or dependency is open, or when the file changed since `editedAt`. Never commits.
+ */
+export const specApprove = defineRpc({
+  name: "specs.approve",
+  input: z.object({ projectId: z.string(), path: z.string(), editedAt: z.number() }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+
 /** Sets `status:` in the front matter. Writes the file; never commits. */
 export const specSetStatus = defineRpc({
   name: "specs.status.set",
@@ -216,19 +274,21 @@ export const specResolveQuestions = defineRpc({
 // Manual review: what you read, what you ticked, what you noted. Kept in the plugin's state file.
 // ---------------------------------------------------------------------------------------------
 
-export const REVIEW_SECTIONS = ["goal", "stories", "acceptance", "questions", "order"] as const;
+/** Sections you mark as read, in the template's order. A spec shows only the ones it has. */
+export const REVIEW_SECTIONS = ["goal", "scope", "stories", "requirements", "data", "ui", "acceptance", "risks", "questions", "order"] as const;
 export const ReviewSectionSchema = z.enum(REVIEW_SECTIONS);
 export type ReviewSection = z.output<typeof ReviewSectionSchema>;
 
 /** The checklist you tick while reading. The plugin never ticks one. */
 export const REVIEW_CHECKS = [
-  { id: "goal", label: "The goal is clear and small enough" },
-  { id: "serve", label: "Every story serves the goal" },
-  { id: "overlap", label: "Stories don't overlap other specs" },
-  { id: "covered", label: "Each story has an acceptance line" },
-  { id: "testable", label: "Every acceptance line can be tested" },
-  { id: "questions", label: "No open questions left" },
-  { id: "order", label: "Waits for the right specs" },
+  { id: "goal", label: "Problem and outcome say who has it and the end state" },
+  { id: "scope", label: "Scope and non-goals are specific" },
+  { id: "serve", label: "Every story is served by an FR and none overlaps another spec" },
+  { id: "failure", label: "Each FR says who may do it and what happens on failure" },
+  { id: "ui", label: "Each UI block has its loading, empty, error and no-permission states" },
+  { id: "testable", label: "Every FR has an AC that says how it is proven" },
+  { id: "risks", label: "Risks and rollback are covered" },
+  { id: "questions", label: "Every open question and dependency is resolved" },
 ] as const;
 export type ReviewCheckId = (typeof REVIEW_CHECKS)[number]["id"];
 export const ReviewCheckIdSchema = z.enum(REVIEW_CHECKS.map((check) => check.id) as [ReviewCheckId, ...ReviewCheckId[]]);
