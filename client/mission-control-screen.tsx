@@ -9,6 +9,7 @@ import { Pressable, Text, View } from "react-native";
 import { needsCountWatch } from "../shared/live";
 import { workCountWatch } from "../shared/queue";
 import { InboxScreen } from "./inbox-screen";
+import { LiveBoard, ViewSwitch, type BoardTarget } from "./live-board";
 import { LiveScreen } from "./live-screen";
 import { OfficeScreen } from "./office-screen";
 import { FONT, Pill, tint } from "./parts";
@@ -20,6 +21,13 @@ export function MissionControlScreen(props: PluginScreenProps) {
   const { theme, layout, params } = props;
   const initial: Tab = params.tab === "office" || params.tab === "queue" || params.tab === "inbox" ? params.tab : "live";
   const [tab, setTab] = useState<Tab>(initial);
+  const [liveView, setLiveView] = useState<"board" | "tree">("board");
+  // A Review card opens its item in the Review inbox; the key remounts the inbox on it.
+  const [inboxFocus, setInboxFocus] = useState<string | null>(null);
+  const openTab = (target: BoardTarget) => {
+    setInboxFocus(target.tab === "inbox" ? target.itemId : null);
+    setTab(target.tab);
+  };
   const [counts, setCounts] = useState<{ queued: number; review: number } | null>(null);
   useSubscription(workCountWatch, {}, setCounts);
   const [needsOpen, setNeedsOpen] = useState<number | null>(null);
@@ -82,7 +90,24 @@ export function MissionControlScreen(props: PluginScreenProps) {
         })}
       </View>
       <View style={{ flex: 1 }}>
-        {tab === "live" ? <LiveScreen {...props} /> : tab === "office" ? <OfficeScreen {...props} onOpenLive={() => setTab("live")} /> : tab === "queue" ? <QueueScreen {...props} onOpenInbox={() => setTab("inbox")} /> : <InboxScreen {...props} />}
+        {tab === "live" ? (
+          liveView === "board" ? (
+            <LiveBoard props={props} view={liveView} onView={setLiveView} onOpenTab={openTab} />
+          ) : (
+            <View style={{ flex: 1 }}>
+              <View style={{ position: "absolute", top: 10, right: layout.compact ? 10 : 18, zIndex: 1 }}>
+                <ViewSwitch theme={theme} view={liveView} onView={setLiveView} />
+              </View>
+              <LiveScreen {...props} />
+            </View>
+          )
+        ) : tab === "office" ? (
+          <OfficeScreen {...props} onOpenLive={() => setTab("live")} />
+        ) : tab === "queue" ? (
+          <QueueScreen {...props} onOpenInbox={() => setTab("inbox")} />
+        ) : (
+          <InboxScreen key={inboxFocus ?? "inbox"} {...props} focusId={inboxFocus} />
+        )}
       </View>
     </View>
   );

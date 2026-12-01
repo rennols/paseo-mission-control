@@ -2,7 +2,7 @@
 
 A Paseo plugin for supervising many coding agents in parallel across hosts. Plugin id `mission-control`.
 
-Status: P0 in progress. Built: Live tab, Needs you, watchdog, sidebar footer entry, settings screen,
+Status: P0 in progress. Built: Live tab (Kanban board and agent tree), Needs you, watchdog, sidebar footer entry, settings screen,
 turn summary card and quick reply pills. P1: task queue, review inbox, saved prompts (`/p`),
 branch row badges, and test and edit cards. P2: overnight report and queue plans (spec folders with
 dependencies). Added outside the PRD's first list: collision radar and
@@ -93,6 +93,24 @@ A settings change applies to rows rendered after it; reopen a chat to redo the r
 an open Needs you card: approve, question, stuck, over 45m (the watchdog's time limit) or overlap, with a count
 when several agents share one. Rows with nothing open get no badge. Hide them from the sidebar's Show
 menu ("Mission Control: Needs you"). Badges cover this host only, like Needs you.
+
+## Live board
+
+The Live tab opens on a board with one column per stage: Queued, Working, Needs you, Review,
+Pull request and Done today. Each agent or task sits in exactly one column. A toggle at the top
+right switches back to the agent tree with activity lanes.
+
+- Needs you cards carry their action: Allow once / Deny for a permission, Answer in chat for a
+  question, Retry / Mark done for a held queue step. Nothing is approved without a click.
+- Working cards show 30 one-minute bars of tool calls (edits and repeated errors marked by shape),
+  counted in memory from the timelines the Office tab already follows. No new files or processes.
+- Review cards show the check result and one block per changed file; a click opens that item in
+  the Review inbox. Pull request cards show CI and review state from `gh`.
+- Project tags filter the board. At 360 px the board shows one column at a time, picked from a
+  strip of shape chips, starting with the first busy column.
+
+The board is built by `client/board-model.ts` (pure, tested in `test/live-board.test.ts`) from the
+three snapshots the client already receives: live, queue and inbox.
 
 ## Office tab
 

@@ -63,6 +63,8 @@ export const AgentRowSchema = z.object({
   provider: z.string(),
   workspaceKey: z.string(),
   workspaceName: z.string(),
+  /** The git project the workspace belongs to, when Paseo knows it. */
+  projectName: z.string().nullable().default(null),
   branch: z.string().nullable(),
   parentAgentId: z.string().nullable(),
   status: AgentStatusSchema,
@@ -80,6 +82,11 @@ export const AgentRowSchema = z.object({
   nowKind: NowKindSchema.nullable(),
   /** In-agent subagents, newest first. This host only. */
   helpers: z.array(HelperSchema),
+  /**
+   * Last 30 minutes, one [tool calls, of which edits] pair per minute, oldest first, from the
+   * live timeline (Live board's activity strip). This host only; empty elsewhere.
+   */
+  minutes: z.array(z.tuple([z.number(), z.number()])).default([]),
   /** False for agents read from another host: hooks, the watchdog and Needs you don't cover them. */
   watched: z.boolean(),
 });

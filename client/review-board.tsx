@@ -796,6 +796,7 @@ export function ReviewBoard({
   compact,
   snapshot,
   onOpenChat,
+  initialId = null,
 }: {
   theme: PluginTheme;
   compact: boolean;
@@ -803,10 +804,12 @@ export function ReviewBoard({
   /** Kept for callers; the board shows this host only, with a project tag on every item. */
   hostId: string;
   onOpenChat: ((agentId: string) => void) | null;
+  /** Opens with this item selected (a Review card on the Live board). */
+  initialId?: string | null;
 }) {
   const palette = useMemo(() => reviewPalette(theme), [theme]);
   const open = useMemo(() => snapshot.items.filter((item) => item.state === "open"), [snapshot]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialId);
   const [mode, setMode] = useState<Mode>("idle");
   const [note, setNote] = useState("");
 

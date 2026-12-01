@@ -14,7 +14,7 @@ import type { Helper, NowKind } from "../../shared/live";
 import type { PluginLogger } from "../log";
 import type { PaseoApi } from "../paseo/adapter";
 import { LOCAL, type Registry } from "../live/registry";
-import { applyItem, emptyActivity, endTurn, helpersOf, type Activity } from "./model";
+import { applyItem, emptyActivity, endTurn, helpersOf, minutesOf, type Activity } from "./model";
 
 const FEATURE = "office";
 /** Keep following an agent this long after it goes idle: a follow-up turn often starts at once. */
@@ -24,6 +24,8 @@ export interface AgentActivity {
   now: string | null;
   nowKind: NowKind | null;
   helpers: Helper[];
+  /** Last 30 minutes, one [tool calls, edits] pair per minute, oldest first. */
+  minutes: Array<[number, number]>;
 }
 
 export interface ActivityTracker {
@@ -197,8 +199,8 @@ export function createActivityTracker(
     },
     get(agentId, at = now()) {
       const activity = activities.get(agentId);
-      if (!activity) return { now: null, nowKind: null, helpers: [] };
-      return { now: activity.now, nowKind: activity.nowKind, helpers: helpersOf(activity, at) };
+      if (!activity) return { now: null, nowKind: null, helpers: [], minutes: [] };
+      return { now: activity.now, nowKind: activity.nowKind, helpers: helpersOf(activity, at), minutes: minutesOf(activity, at) };
     },
     following: () => follows.size,
     stop() {
