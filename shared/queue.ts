@@ -80,10 +80,11 @@ export type Plan = z.output<typeof PlanSchema>;
 
 /**
  * Where a plan step stands. Waiting: a spec it depends on hasn't finished. Ready: it starts when a
- * slot frees. Review: finished, its changes are in the Review inbox. Held: it, or a spec it depends
- * on, failed, was stopped, ended with failed checks, a question or uncommitted changes.
+ * slot frees. Review: finished, its changes are in the Review inbox. Held: it failed, was stopped,
+ * or ended with failed checks, a question or uncommitted changes, so it needs you. Blocked: queued
+ * behind a held step; it starts once that step is fixed or marked done.
  */
-export const StepStatusSchema = z.enum(["waiting", "ready", "running", "review", "done", "held"]);
+export const StepStatusSchema = z.enum(["waiting", "ready", "running", "review", "done", "held", "blocked"]);
 export type StepStatus = z.output<typeof StepStatusSchema>;
 
 export const STEP_STATUS_LABEL: Record<StepStatus, string> = {
@@ -92,7 +93,19 @@ export const STEP_STATUS_LABEL: Record<StepStatus, string> = {
   running: "Running",
   review: "Review",
   done: "Done",
-  held: "Held",
+  held: "Needs you",
+  blocked: "Blocked",
+};
+
+/** One line per status for the plan card's "What do these mean?". */
+export const STEP_STATUS_HELP: Record<StepStatus, string> = {
+  held: "Failed, was stopped, or finished with failed checks, a question or uncommitted changes. Retry it, fix it in its chat, or Mark done.",
+  blocked: "Waits on a step that needs you. Starts by itself once that step is fixed or marked done.",
+  running: "Its agent is working in its own worktree.",
+  ready: "Everything it waits for is done. Starts as soon as a slot is free.",
+  waiting: "A step it builds on hasn't finished yet.",
+  review: "Finished cleanly. Its changes are in the Review inbox.",
+  done: "Finished cleanly, or marked done.",
 };
 
 export const PlanStepSchema = z.object({
@@ -136,6 +149,10 @@ export const QueueSnapshotSchema = z.object({
   tasks: z.array(QueueTaskSchema),
   /** Plans with a step still to run, or that finished in the last 24 h. Oldest first. */
   plans: z.array(PlanViewSchema).default([]),
+  /** One sentence on what starts next, or why nothing can, e.g. "3 steps are blocked by 01 Auth model". */
+  nextUp: z.object({ text: z.string(), tone: z.enum(["idle", "go", "wait", "blocked"]) }).default({ text: "", tone: "idle" }),
+  /** Queued tasks that may start now, in the order they will. Ids. */
+  readyOrder: z.array(z.string()).default([]),
   /** For the Add task form. Projects are git projects Paseo knows on this host. */
   projects: z.array(ChoiceSchema),
   profiles: z.array(ChoiceSchema),

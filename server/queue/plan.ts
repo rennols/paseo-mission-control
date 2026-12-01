@@ -219,6 +219,8 @@ export interface StepState {
   note: string | null;
   /** True when the task itself is the reason (not a step it waits on). */
   own: boolean;
+  /** Blocked: the held steps at the root of it. */
+  rootIds?: string[];
 }
 
 function label(task: QueueTask): string {
@@ -273,14 +275,20 @@ export function stepStates(tasks: readonly QueueTask[], context: PlanContext): M
       return { status: task.agentId && context.inReview(task.agentId) ? "review" : "done", note: null, own: false };
     }
     const waiting: string[] = [];
+    const roots: string[] = [];
     for (const id of task.dependsOn) {
       const parent = byId.get(id);
       if (!parent) continue; // Cleared from the list: nothing to wait for.
       const parentState = of(parent);
-      if (parentState.status === "held") {
-        return { status: "held", note: parentState.own ? `Held: ${label(parent)} did not finish cleanly` : `Held: ${parentState.note?.replace(/^Held: /, "") ?? label(parent)}`, own: false };
+      if (parentState.status === "held" || parentState.status === "blocked") {
+        for (const root of parentState.status === "held" ? [parent.id] : (parentState.rootIds ?? [parent.id])) if (!roots.includes(root)) roots.push(root);
+        continue;
       }
       if (parentState.status !== "done" && parentState.status !== "review") waiting.push(label(parent));
+    }
+    if (roots.length > 0) {
+      const names = roots.map((id) => (byId.get(id) ? label(byId.get(id) as QueueTask) : id));
+      return { status: "blocked", note: `Blocked by ${names.join(" and ")}, which ${names.length === 1 ? "needs" : "need"} you`, own: false, rootIds: roots };
     }
     if (waiting.length > 0) return { status: "waiting", note: `Waits for ${waiting.join(", ")}`, own: false };
     return { status: "ready", note: null, own: false };
@@ -331,4 +339,56 @@ export function baseRefFor(task: QueueTask, tasks: readonly QueueTask[]): string
 /** True when a task is still needed as a dependency of a task that hasn't run yet. */
 export function isNeeded(task: QueueTask, tasks: readonly QueueTask[]): boolean {
   return tasks.some((candidate) => candidate.state === "queued" && candidate.dependsOn.includes(task.id));
+}
+
+export interface NextUp {
+  text: string;
+  tone: "idle" | "go" | "wait" | "blocked";
+  /** Queued tasks that may start now, in the order they will. */
+  readyOrder: string[];
+}
+
+function named(task: QueueTask): string {
+  return task.step ? `${task.step} ${task.title}` : task.title;
+}
+
+/**
+ * One sentence for the top of the Queue tab: what starts next, or why nothing can. Reads only the
+ * step states and slot counts, so it never disagrees with what the dispatcher does.
+ */
+export function describeNext(
+  tasks: readonly QueueTask[],
+  states: Map<string, StepState>,
+  slots: { busy: number; limit: number; dispatcherReady: boolean },
+): NextUp {
+  const queued = tasks.filter((task) => task.state === "queued");
+  const running = tasks.filter((task) => task.state === "starting" || task.state === "running").length;
+  const ready = queued.filter((task) => (states.get(task.id)?.status ?? "ready") === "ready");
+  const readyOrder = ready.map((task) => task.id);
+  const free = Math.max(0, slots.limit - slots.busy);
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+  if (queued.length === 0) {
+    return { text: running > 0 ? `${plural(running, "queue run")} working. Nothing else is queued.` : "Nothing queued. Add a task or queue a plan.", tone: "idle", readyOrder };
+  }
+  if (!slots.dispatcherReady) return { text: "Starting up: queued work starts once Mission Control has connected to Paseo.", tone: "wait", readyOrder };
+  const first = ready[0];
+  if (first) {
+    const rest = ready.length > 1 ? ` ${plural(ready.length - 1, "more")} ready after it.` : "";
+    if (free > 0) return { text: `${named(first)} is starting now.${rest}`, tone: "go", readyOrder };
+    return { text: `${named(first)} starts next, when one of the ${slots.limit} busy slots frees up.${rest}`, tone: "wait", readyOrder };
+  }
+  // Nothing may start: explain the first reason in queue order.
+  const blocked = queued.filter((task) => states.get(task.id)?.status === "blocked");
+  const roots = [...new Set(blocked.flatMap((task) => states.get(task.id)?.rootIds ?? []))];
+  const waiting = queued.find((task) => states.get(task.id)?.status === "waiting");
+  if (waiting) {
+    const note = states.get(waiting.id)?.note?.replace(/^Waits for /, "") ?? "the step before it";
+    const also = blocked.length > 0 ? ` ${plural(blocked.length, "step")} blocked.` : "";
+    return { text: `${named(waiting)} starts when ${note} finishes.${also}`, tone: "wait", readyOrder };
+  }
+  const root = tasks.find((task) => task.id === roots[0]);
+  const names = root ? named(root) : "a step that needs you";
+  const more = roots.length > 1 ? ` and ${plural(roots.length - 1, "other step")}` : "";
+  return { text: `Nothing can start: ${plural(blocked.length, "queued step")} ${blocked.length === 1 ? "is" : "are"} blocked by ${names}${more}. Retry it, fix it in its chat, or Mark done.`, tone: "blocked", readyOrder };
 }

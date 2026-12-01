@@ -43,7 +43,7 @@ import { runGit } from "../inbox/review-git";
 import type { NeedsStore } from "../needs/needs";
 import { readWorktree } from "../watchdog/git";
 import type { CatalogService } from "./catalog";
-import { baseRefFor, isNeeded, planSpecs, planSteps, specPrompt, stepStates, type PlanContext, type StepState } from "./plan";
+import { baseRefFor, describeNext, isNeeded, planSpecs, planSteps, specPrompt, stepStates, type PlanContext, type StepState } from "./plan";
 import { readSpecFolder, readSpecText } from "./spec-folder";
 import {
   freeSlots,
@@ -553,6 +553,10 @@ export function createTaskQueue(
           at,
         ),
         plans: planViews(),
+        ...(() => {
+          const next = describeNext(tasks(), states(), { busy: holders().length, limit: current.slotLimit, dispatcherReady: api !== null });
+          return { nextUp: { text: next.text, tone: next.tone }, readyOrder: next.readyOrder };
+        })(),
         projects: cached.projects.map((project) => ({ key: project.id, label: project.name, detail: project.path })),
         profiles: cached.profiles,
         catalogError: cached.error,
@@ -605,10 +609,11 @@ export function createTaskQueue(
       tasks().push(task);
       log.info(FEATURE, `Queued: ${task.title}`, { taskId: task.id, project: project.name, profile: profile.label });
       changed();
-      const position = tasks().filter((candidate) => candidate.state === "queued").length;
+      const current = states();
+      const position = tasks().filter((candidate) => candidate.state === "queued" && current.get(candidate.id)?.status === "ready").length;
       const startsNow = api !== null && position === 1 && freeSlots(settings().slotLimit, holders()) > 0;
       void dispatch();
-      return { ok: true, message: startsNow ? "Queued. Starting now." : `Queued, position ${position}.` };
+      return { ok: true, message: startsNow ? "Queued. Starting now." : position === 1 ? "Queued. It starts next, when a slot frees up." : `Queued, ${position} in line.` };
     },
 
     remove(taskId) {

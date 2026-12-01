@@ -166,11 +166,17 @@ Queue a plan (Queue tab) queues a folder of spec files as tasks with dependencie
 - **Stacking.** A step branches off the branch of the last step it lists, so its Review inbox diff
   and PR are against that branch. With several parents the preview warns that only the last one's
   code is on the branch.
-- **Failure.** A failed, stopped or unclean step is Held, and so is every step that waits on it.
-  Others keep running. A Held card in Needs you (row badge "held") says how many steps it holds, with
+- **Failure.** A failed, stopped or unclean step needs you (Held), and every step that waits on it is
+  Blocked. Others keep running. A Held card in Needs you (row badge "held") says how many steps it holds, with
   Retry (a new worktree), Mark done (go ahead from its branch as it is) and Open chat. Fixing it in the
   chat also works: when its next turn ends clean and committed, the card closes and the next step starts.
 - **History.** Finished steps that a queued step still waits on are kept past 24 hours.
+- **Board.** On a desk the Queue tab is three panes: a project rail (this host's projects and free
+  slots, other hosts listed to switch to), the main view (All projects with a Needs you strip and one
+  strip per plan, or one project with each plan as a metro map), and a side panel (the selected step,
+  or slots and Up next). Every status has its own shape and label. Compact layouts turn the rail into
+  chips and open a step as a sheet. The drawings are inline SVG drawn by Paseo's `Icon`
+  (`client/queue-art.ts`); no SVG library is imported.
 
 Touches files and processes, read only: lists and reads `.md` files in the folder you give, which must
 resolve inside the project (symlinks included), and runs `git rev-parse`, `git hash-object` and

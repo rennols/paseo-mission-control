@@ -1,48 +1,14 @@
 /**
- * Queue tab, plans: the Queue a plan form (pick a spec folder, preview, queue) and one card per
- * plan with a status chip strip that filters its steps. Every action is one RPC from a click; the
- * preview reads the folder and queues nothing.
+ * Queue tab, plans: the Queue a plan form (pick a spec folder, preview, queue). Plans themselves
+ * are drawn by ./queue-board.tsx. The preview reads the folder and queues nothing.
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import {
-  STEP_STATUS_LABEL,
-  addPlan,
-  previewPlan,
-  removePlan,
-  removeTask,
-  retryTask,
-  skipTask,
-  startTaskNow,
-  type Choice,
-  type PlanPreview,
-  type PlanStep,
-  type PlanView,
-  type QueueSnapshot,
-  type StepStatus,
-} from "../shared/queue";
-import { Button, FONT, Pill, SectionHeader, cardStyle, formatElapsed } from "./parts";
-
-const STATUS_ORDER: StepStatus[] = ["held", "running", "ready", "waiting", "review", "done"];
-
-export function stepColor(theme: PluginTheme, status: StepStatus): string {
-  switch (status) {
-    case "waiting":
-      return theme.colors.foregroundMuted;
-    case "ready":
-    case "running":
-      return theme.colors.accent;
-    case "review":
-      return theme.colors.statusWarning;
-    case "done":
-      return theme.colors.statusSuccess;
-    case "held":
-      return theme.colors.statusDanger;
-  }
-}
+import { addPlan, previewPlan, type Choice, type PlanPreview, type QueueSnapshot } from "../shared/queue";
+import { Button, FONT, SectionHeader, cardStyle } from "./parts";
 
 type ActionResult = { ok: boolean; message: string };
 
@@ -248,108 +214,3 @@ function PreviewList({ theme, preview }: { theme: PluginTheme; preview: PlanPrev
   );
 }
 
-function StepRow({ theme, step, now, onOpenChat }: { theme: PluginTheme; step: PlanStep; now: number; onOpenChat: ((agentId: string) => void) | null }) {
-  const start = useRpc(startTaskNow);
-  const remove = useRpc(removeTask);
-  const retry = useRpc(retryTask);
-  const skip = useRpc(skipTask);
-  const { busy, run } = useAction();
-  const { task, status } = step;
-  const muted = { color: theme.colors.foregroundMuted, fontSize: FONT.meta };
-  const when = task.finishedAt ? `${formatElapsed(now - task.finishedAt)} ago` : task.startedAt ? `for ${formatElapsed(now - task.startedAt)}` : null;
-  const ownHold = status === "held" && task.state !== "queued";
-  const label = `${task.step ?? ""} ${task.title}`.trim();
-  return (
-    <View style={{ paddingVertical: 10, paddingHorizontal: 4, gap: 6, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
-      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: FONT.row, fontWeight: "500", flexShrink: 1, flexGrow: 1 }} numberOfLines={2}>
-          {task.step ? <Text style={{ fontWeight: "700" }}>{task.step} · </Text> : null}
-          {task.title}
-        </Text>
-        <Pill theme={theme} label={STEP_STATUS_LABEL[status]} color={stepColor(theme, status)} />
-      </View>
-      {step.note || when || task.overLimit ? (
-        <Text style={[muted, { lineHeight: 17 }]} numberOfLines={3}>
-          {[step.note, step.blocks > 0 ? `holds ${step.blocks} step${step.blocks === 1 ? "" : "s"}` : null, task.overLimit ? "over slot limit" : null, when].filter(Boolean).join(" · ")}
-        </Text>
-      ) : null}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {status === "ready" ? (
-          <Button theme={theme} label="Start now" busy={busy === "start"} onPress={() => void run("start", () => start({ taskId: task.id }))} accessibilityLabel={`Start ${label} now`} />
-        ) : null}
-        {ownHold ? (
-          <>
-            <Button theme={theme} primary label="Retry" busy={busy === "retry"} onPress={() => void run("retry", () => retry({ taskId: task.id }))} accessibilityLabel={`Retry ${label} in a new worktree`} />
-            <Button theme={theme} label="Mark done" busy={busy === "skip"} onPress={() => void run("skip", () => skip({ taskId: task.id }))} accessibilityLabel={`Mark ${label} done so the steps after it can start`} />
-          </>
-        ) : null}
-        {task.agentId && onOpenChat ? <Button theme={theme} label="Open chat" onPress={() => onOpenChat(task.agentId as string)} accessibilityLabel={`Open chat for ${label}`} /> : null}
-        {task.state === "queued" ? (
-          <Button theme={theme} danger label="Remove" busy={busy === "remove"} onPress={() => void run("remove", () => remove({ taskId: task.id }))} accessibilityLabel={`Remove ${label} from the plan`} />
-        ) : null}
-      </View>
-    </View>
-  );
-}
-
-export function PlanCard({ theme, view, now, onOpenChat }: { theme: PluginTheme; view: PlanView; now: number; onOpenChat: ((agentId: string) => void) | null }) {
-  const remove = useRpc(removePlan);
-  const { busy, run } = useAction();
-  const [filter, setFilter] = useState<StepStatus | null>(null);
-  const counts = new Map<StepStatus, number>();
-  for (const step of view.steps) counts.set(step.status, (counts.get(step.status) ?? 0) + 1);
-  const finished = (counts.get("done") ?? 0) + (counts.get("review") ?? 0);
-  const queued = view.steps.filter((step) => step.task.state === "queued").length;
-  const shown = filter ? view.steps.filter((step) => step.status === filter) : view.steps;
-  // A filter whose steps all moved on falls back to every step.
-  useEffect(() => {
-    if (filter && !counts.get(filter)) setFilter(null);
-  });
-
-  return (
-    <View style={{ ...cardStyle(theme), gap: 8 }}>
-      <SectionHeader
-        theme={theme}
-        title={`Plan: ${view.plan.name}`}
-        trailing={
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.meta }}>
-            {finished} of {view.steps.length} done
-          </Text>
-        }
-      />
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.meta }} numberOfLines={1}>
-        {view.plan.projectName} · {view.plan.folder}
-      </Text>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }} accessibilityLabel="Filter steps by status">
-        <Chip theme={theme} label={`All ${view.steps.length}`} active={filter === null} onPress={() => setFilter(null)} accessibilityLabel={`Show all ${view.steps.length} steps`} />
-        {STATUS_ORDER.filter((status) => counts.get(status)).map((status) => (
-          <Chip
-            key={status}
-            theme={theme}
-            label={`${STEP_STATUS_LABEL[status]} ${counts.get(status)}`}
-            active={filter === status}
-            onPress={() => setFilter(filter === status ? null : status)}
-            accessibilityLabel={`Show ${counts.get(status)} ${STEP_STATUS_LABEL[status].toLowerCase()} steps`}
-          />
-        ))}
-      </View>
-      <View>
-        {shown.map((step) => (
-          <StepRow key={step.task.id} theme={theme} step={step} now={now} onOpenChat={onOpenChat} />
-        ))}
-      </View>
-      {queued > 0 ? (
-        <View style={{ flexDirection: "row" }}>
-          <Button
-            theme={theme}
-            danger
-            label={`Remove ${queued} queued`}
-            busy={busy === "plan"}
-            onPress={() => void run("plan", () => remove({ planId: view.plan.id }))}
-            accessibilityLabel={`Remove the ${queued} queued steps of ${view.plan.name}`}
-          />
-        </View>
-      ) : null}
-    </View>
-  );
-}

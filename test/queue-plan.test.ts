@@ -4,6 +4,7 @@ import { nextTask, pruneHistory, KEEP_HISTORY_MS } from "../server/queue/model";
 import {
   OUTCOME_GRACE_MS,
   baseRefFor,
+  describeNext,
   dependents,
   planSpecs,
   planSteps,
@@ -141,8 +142,8 @@ describe("where a step stands", () => {
       const tasks = [parent, task("02", { dependsOn: ["01"] }), task("03", { dependsOn: ["02"] }), task("04")];
       const states = stepStates(tasks, context({ outcomes: { "01": { failedChecks: ["npm test"], question: null } } }));
       expect(states.get("01")).toMatchObject({ status: "held", own: true });
-      expect(states.get("02")).toMatchObject({ status: "held", own: false, note: "Held: 01 did not finish cleanly" });
-      expect(states.get("03")).toMatchObject({ status: "held", note: "Held: 01 did not finish cleanly" });
+      expect(states.get("02")).toMatchObject({ status: "blocked", own: false, note: "Blocked by 01, which needs you", rootIds: ["01"] });
+      expect(states.get("03")).toMatchObject({ status: "blocked", note: "Blocked by 01, which needs you", rootIds: ["01"] });
       expect(states.get("04")?.status).toBe("ready");
       expect(planSteps(tasks, tasks, states)[0]?.blocks).toBe(2);
     }
@@ -203,5 +204,34 @@ describe("branches and history", () => {
     const tasks = [done("01", { finishedAt: old }), done("x", { finishedAt: old }), task("02", { dependsOn: ["01"] })];
     expect(pruneHistory(tasks, T0)).toBe(true);
     expect(tasks.map((t) => t.id)).toEqual(["01", "02"]);
+  });
+});
+
+describe("what starts next", () => {
+  const slots = { busy: 0, limit: 3, dispatcherReady: true };
+  it("names the first ready task, or says it waits for a slot", () => {
+    const tasks = [task("01"), task("02", { dependsOn: ["01"] })];
+    const states = stepStates(tasks, context());
+    expect(describeNext(tasks, states, slots)).toMatchObject({ tone: "go", readyOrder: ["01"] });
+    expect(describeNext(tasks, states, { ...slots, busy: 3 }).text).toBe("01 Spec 01 starts next, when one of the 3 busy slots frees up.");
+  });
+  it("says what a waiting step waits for", () => {
+    const tasks = [task("01", { state: "running" }), task("02", { dependsOn: ["01"] })];
+    expect(describeNext(tasks, stepStates(tasks, context()), slots).text).toBe("02 Spec 02 starts when 01 finishes.");
+  });
+  it("says which step blocks everything", () => {
+    const tasks = [task("01", { state: "failed" }), task("02", { dependsOn: ["01"] }), task("03", { dependsOn: ["02"] })];
+    const next = describeNext(tasks, stepStates(tasks, context()), slots);
+    expect(next.tone).toBe("blocked");
+    expect(next.text).toContain("2 queued steps are blocked by 01 Spec 01");
+  });
+  it("names every step that needs you", () => {
+    const tasks = [task("01", { state: "failed" }), task("02", { state: "stopped", dependsOn: [] }), task("03", { dependsOn: ["01", "02"] })];
+    const states = stepStates(tasks, context());
+    expect(states.get("03")).toMatchObject({ status: "blocked", note: "Blocked by 01 and 02, which need you", rootIds: ["01", "02"] });
+    expect(describeNext(tasks, states, slots).text).toContain("blocked by 01 Spec 01 and 1 other step");
+  });
+  it("is idle with nothing queued", () => {
+    expect(describeNext([], new Map(), slots).tone).toBe("idle");
   });
 });
