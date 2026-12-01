@@ -261,7 +261,7 @@ export function MarkdownBlock({ theme, lines, compact }: { theme: PluginTheme; l
                     {n === 0 ? row[n] : `${name}: ${row[n] ?? ""}`}
                   </Text>
                 ) : (
-                  <Text key={n} style={{ flex: 1, padding: 8, color: c.foreground, fontSize: 13, lineHeight: 18 }}>
+                  <Text key={n} style={{ flex: 1, paddingHorizontal: 10, paddingVertical: 9, color: c.foreground, fontSize: 13.5, lineHeight: 19 }}>
                     {row[n] ?? ""}
                   </Text>
                 ),
@@ -282,11 +282,11 @@ export function MarkdownBlock({ theme, lines, compact }: { theme: PluginTheme; l
     else if (bullet) {
       out.push(
         <View key={`b${i}`} style={{ flexDirection: "row", gap: 8, paddingLeft: Math.min(4, Math.floor((bullet[1] ?? "").length / 2)) * 14 }}>
-          <View style={{ width: 4, height: 4, borderRadius: 2, marginTop: 9, backgroundColor: c.foregroundMuted }} />
-          <Text style={{ flex: 1, color: c.foreground, fontSize: 14, lineHeight: 21 }}>{plain(bullet[2] ?? "")}</Text>
+          <View style={{ width: 4, height: 4, borderRadius: 2, marginTop: 10, backgroundColor: c.foregroundMuted }} />
+          <Text style={{ flex: 1, color: c.foreground, fontSize: 15, lineHeight: 24 }}>{plain(bullet[2] ?? "")}</Text>
         </View>,
       );
-    } else out.push(<Text key={`p${i}`} style={{ color: c.foreground, fontSize: 14, lineHeight: 21 }}>{plain(line)}</Text>);
+    } else out.push(<Text key={`p${i}`} style={{ color: c.foreground, fontSize: 15, lineHeight: 24 }}>{plain(line)}</Text>);
     i += 1;
   }
   return <View style={{ gap: 6 }}>{out}</View>;
