@@ -3,7 +3,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { DEFAULT_CHAT_SETTINGS, chatSettings, chatSettingsWatch, type ChatSettings } from "./shared/chat";
 import { dismissNeed, extendTime, liveWatch, needsCountWatch, respondPermission, rowBadgesWatch, sendHint } from "./shared/live";
 import { overnightReportWatch } from "./shared/report";
-import { specCreate, specRead, specSave, specSetStatus, specsWatch } from "./shared/specs";
+import { specRead, specSave, specSetStatus, specsWatch } from "./shared/specs";
 import {
   addPlan,
   addTask,
@@ -320,10 +320,6 @@ export default function contribute(server: PluginServerContext) {
   paseo.handle(specSave, async (input, { paseo: api }) => {
     paseo.capture(api);
     return specs.save(input.projectId, input.path, input.text, input.editedAt);
-  });
-  paseo.handle(specCreate, async (input, { paseo: api }) => {
-    paseo.capture(api);
-    return specs.create(api, input.projectId, input.title, input.scope);
   });
   paseo.handle(inboxFileDiff, async (input) => inbox.fileDiff(input));
   paseo.handle(inboxMarkViewed, async (input) => inbox.markViewed(input));

@@ -1,7 +1,7 @@
 /**
  * Pure rules for the Specs tab: reading a spec file's front matter and sections, linking specs by
  * `after:`, working out each spec's status and problems, and the text edits the tab makes (set the
- * status, a new spec). No files, git or Paseo here, so every rule is unit tested (test/specs.test.ts).
+ * status). No files, git or Paseo here, so every rule is unit tested (test/specs.test.ts).
  *
  * Dependencies follow the Queue's plan rules (./queue/plan.ts): without `after:` a spec waits for the
  * one before it in file order; `after: none` waits for nothing.
@@ -371,94 +371,3 @@ export function withStatus(text: string, status: SpecFileStatus): string {
   return text.slice(0, start) + lines.join(eol) + text.slice(start + block.length);
 }
 
-/** "Partial refunds!" → "partial-refunds". */
-export function slugify(title: string): string {
-  return (
-    title
-      .normalize("NFKD")
-      .replace(/[̀-ͯ]/g, "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 48)
-      .replace(/-+$/, "") || "spec"
-  );
-}
-
-/** The next free number, padded like the folder's numbers (two digits by default). */
-export function nextNumber(files: readonly string[]): string {
-  let max = 0;
-  let width = 2;
-  for (const file of files) {
-    const digits = /^(\d+)/.exec(file)?.[1];
-    if (!digits) continue;
-    max = Math.max(max, Number(digits));
-    width = Math.max(width, digits.length);
-  }
-  return String(max + 1).padStart(width, "0");
-}
-
-/** The folder's SPEC-AANN prefix ("SPEC") when its files use one, else null. */
-export function scopedPrefix(files: readonly string[]): string | null {
-  const counts = new Map<string, number>();
-  for (const file of files) {
-    const prefix = /^([A-Za-z]+)[-_]\d{4}(?=$|[-_. ])/.exec(file)?.[1];
-    if (prefix) counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
-  }
-  let best: string | null = null;
-  for (const [prefix, count] of counts) if (best === null || count > (counts.get(best) ?? 0)) best = prefix;
-  return best;
-}
-
-/** Scopes used in the folder, sorted: ["10", "11", "12"]. */
-export function folderScopes(files: readonly string[]): string[] {
-  const out = new Set<string>();
-  for (const file of files) {
-    const scope = /^[A-Za-z]+[-_](\d{2})\d{2}(?=$|[-_. ])/.exec(file)?.[1];
-    if (scope) out.add(scope);
-  }
-  return [...out].sort();
-}
-
-/**
- * The new spec's file name, following the folder: `SPEC-<scope><NN>-<slug>.md` when it uses
- * SPEC-AANN names (NN is the next free number in that scope), else `<next NN>-<slug>.md`.
- */
-export function newSpecFile(files: readonly string[], title: string, scope: string | null): { ok: true; file: string } | { ok: false; message: string } {
-  const prefix = scopedPrefix(files);
-  if (!prefix) return { ok: true, file: `${nextNumber(files)}-${slugify(title)}.md` };
-  if (!scope || !/^\d{2}$/.test(scope)) return { ok: false, message: "Pick a module: two digits, like 11." };
-  let max = 0;
-  for (const file of files) {
-    const match = new RegExp(`^${prefix}[-_]${scope}(\\d{2})(?=$|[-_. ])`, "i").exec(file);
-    if (match) max = Math.max(max, Number(match[1]));
-  }
-  if (max >= 99) return { ok: false, message: `Module ${scope} has no free numbers left.` };
-  return { ok: true, file: `${prefix}-${scope}${String(max + 1).padStart(2, "0")}-${slugify(title)}.md` };
-}
-
-export function newSpecText(title: string): string {
-  return [
-    "---",
-    `title: ${title}`,
-    "status: draft",
-    "---",
-    "",
-    `# ${title}`,
-    "",
-    "## Goal",
-    "",
-    "What this changes and why, in a sentence or two.",
-    "",
-    "## User stories",
-    "",
-    "### First story",
-    "",
-    "As a …, I want …, so that ….",
-    "",
-    "## Acceptance",
-    "",
-    "- …",
-    "",
-  ].join("\n");
-}

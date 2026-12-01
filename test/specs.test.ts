@@ -2,7 +2,7 @@ import { mkdtemp, readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildProjectSpecs, folderScopes, newSpecFile, nextNumber, parseSpec, scopedPrefix, slugify, storyTitle, withStatus, type SpecInput } from "../server/specs/model";
+import { buildProjectSpecs, parseSpec, storyTitle, withStatus, type SpecInput } from "../server/specs/model";
 import { createSpecs } from "../server/specs/specs";
 import type { QueueSnapshot } from "../shared/queue";
 
@@ -150,16 +150,6 @@ describe("SPEC-AANN names and lifecycle statuses", () => {
     expect(by("1202").supersededBy).toBe("p:docs/specs/SPEC-1203-boards-v2.md");
     expect(specs.flatMap((spec) => spec.problems)).toEqual([]);
   });
-
-  it("names new specs after the folder's pattern", () => {
-    const files = ["SPEC-1101-a.md", "SPEC-1102-b.md", "SPEC-1201-c.md", "README.md"];
-    expect(scopedPrefix(files)).toBe("SPEC");
-    expect(folderScopes(files)).toEqual(["11", "12"]);
-    expect(newSpecFile(files, "Gift cards", "11")).toEqual({ ok: true, file: "SPEC-1103-gift-cards.md" });
-    expect(newSpecFile(files, "Search", "13")).toEqual({ ok: true, file: "SPEC-1301-search.md" });
-    expect(newSpecFile(files, "Search", null).ok).toBe(false);
-    expect(newSpecFile(["01-a.md"], "Next", null)).toEqual({ ok: true, file: "02-next.md" });
-  });
 });
 
 describe("edits", () => {
@@ -169,14 +159,6 @@ describe("edits", () => {
     expect(withStatus("# Plain\n", "ready")).toBe("---\nstatus: ready\n---\n# Plain\n");
     expect(withStatus("---\r\ntitle: X\r\n---\r\nB", "done")).toBe("---\r\ntitle: X\r\nstatus: done\r\n---\r\nB");
   });
-
-  it("numbers and names new specs", () => {
-    expect(nextNumber(["01-a.md", "09-b.md", "notes.md"])).toBe("10");
-    expect(nextNumber([])).toBe("01");
-    expect(nextNumber(["007-x.md"])).toBe("008");
-    expect(slugify("Partial refunds! (v2)")).toBe("partial-refunds-v2");
-    expect(slugify("???")).toBe("spec");
-  });
 });
 
 describe("specs service files", () => {
@@ -185,7 +167,7 @@ describe("specs service files", () => {
     if (dir) await rm(dir, { recursive: true, force: true });
   });
 
-  it("reads docs/specs, writes status and new specs inside it only", async () => {
+  it("reads docs/specs, writes status and edits inside it only", async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), "mc-specs-"));
     await mkdir(path.join(dir, "docs/specs"), { recursive: true });
     await writeFile(path.join(dir, "docs/specs/01-a.md"), "---\ntitle: A\n---\n# A\n");
@@ -208,10 +190,6 @@ describe("specs service files", () => {
     expect(await readFile(path.join(dir, "docs/specs/01-a.md"), "utf8")).toBe("---\ntitle: A\nstatus: draft\n---\n# A\n");
     expect((await service.setStatus("p1", "docs/specs/../../x.md", "draft")).ok).toBe(false);
     expect((await service.setStatus("p1", "src/01-a.md", "draft")).ok).toBe(false);
-
-    const created = await service.create({} as never, "p1", "Partial refunds");
-    expect(created.path).toBe("docs/specs/02-partial-refunds.md");
-    expect(await readFile(path.join(dir, created.path as string), "utf8")).toContain("status: draft");
 
     const read = await service.read("p1", "docs/specs/01-a.md");
     expect((await service.save("p1", "docs/specs/01-a.md", "# changed\n", read.editedAt - 5)).ok).toBe(false);

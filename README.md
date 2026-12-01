@@ -215,15 +215,14 @@ folder, one row per `.md` file (README.md skipped, at most 200, 64 KB each read)
 - **Stories** are the `###` headings under a `## User stories` (or `## Stories`) heading, else the
   list items there. "Story 2:" and "US-2 –" prefixes are dropped. No section: one agent does it all.
 - **Links** use the Queue's plan rule: `after: 03, 05` (or `SPEC-1102`, or a file name), `after: none`,
-  else the spec before it (in the same module, for SPEC-AANN names).
+  else the spec before it (in the same module, for SPEC-AANN names). New specs are added as files
+  in your editor; the tab picks them up.
   The reader lists Waits for and Unblocks; the map view draws each project as chains.
 - **Problems** get a triangle: an `after:` that names no spec, a cycle, two specs with one number,
   an unknown status word.
 - **Writes, only on click** (unsandboxed, flagged here on purpose): the status buttons rewrite the
-  `status:` line; Edit → Save writes the text unless the file changed on disk since you opened it;
-  New spec creates `<folder>/<next NN>-<slug>.md`, or `SPEC-<AA><next NN>-<slug>.md` in the module
-  you pick, from a template as a draft (and `docs/specs` when
-  the project has none). Each write is a temp file in the same folder, then a rename, inside the
+  `status:` line; Edit → Save writes the text unless the file changed on disk since you opened it.
+  Each write is a temp file in the same folder, then a rename, inside the
   project only (symlinks checked). Nothing is committed: you commit.
 
 Test on a real daemon: register a project with `paseo project create <path>`, put a few specs in

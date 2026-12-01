@@ -90,10 +90,6 @@ export const SpecProjectSchema = z.object({
   name: z.string(),
   /** The folder read, relative to the project. Null: the project has no spec folder. */
   folder: z.string().nullable(),
-  /** SPEC-AANN prefix used by the folder ("SPEC"), else null. */
-  prefix: z.string().nullable(),
-  /** Modules (AA) used in the folder. */
-  scopes: z.array(z.string()),
   specs: z.array(SpecEntrySchema),
   error: z.string().nullable(),
 });
@@ -137,12 +133,4 @@ export const specSave = defineRpc({
   name: "specs.file.save",
   input: z.object({ projectId: z.string(), path: z.string(), text: z.string().max(200_000), editedAt: z.number() }),
   output: Result,
-});
-
-/** Creates `<folder>/SPEC-<scope><NN>-<slug>.md` (or `<NN>-<slug>.md`) from a template, as a draft. Never commits. */
-export const specCreate = defineRpc({
-  name: "specs.file.create",
-  /** `scope`: the module for SPEC-AANN folders, two digits. Ignored for plain numbered folders. */
-  input: z.object({ projectId: z.string(), title: z.string().trim().min(1).max(120), scope: z.string().regex(/^\d{2}$/).nullable().default(null) }),
-  output: z.object({ ok: z.boolean(), message: z.string(), path: z.string().nullable() }),
 });

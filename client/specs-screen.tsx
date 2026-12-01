@@ -1,6 +1,6 @@
 /**
  * Specs tab: every project's `docs/specs` on this host. A toolbar (project chips, status counts that
- * filter, search, list or map, New spec), a list grouped by project, and a reader for the selected
+ * filter, search, list or map), a list grouped by project, and a reader for the selected
  * spec with its status switch, goal, stories, acceptance, links and PRs. Edit opens the raw file.
  * The map draws each project's specs as chains from their `after:` lines.
  *
@@ -9,7 +9,7 @@
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useSubscription, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, TextInput as RNTextInput, View } from "react-native";
 import type { StepStatus } from "../shared/queue";
@@ -18,7 +18,6 @@ import {
   SPEC_STATUSES,
   isClosed,
   SPEC_STATUS_LABEL,
-  specCreate,
   specRead,
   specSave,
   specSetStatus,
@@ -200,7 +199,6 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
   const [query, setQuery] = useState("");
   const [view, setView] = useState<"list" | "map">("list");
   const [selected, setSelected] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
   const all = useMemo(() => snapshot?.projects.flatMap((entry) => entry.specs.map((spec) => ({ spec, project: entry }))) ?? [], [snapshot]);
@@ -277,7 +275,6 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
       <Chip theme={theme} on={view === "map"} onPress={() => setView("map")} label="Map of what waits for what">
         <LineIcon name="share-2" size={15} color={view === "map" ? c.foreground : c.foregroundMuted} />
       </Chip>
-      <Button theme={theme} primary icon="plus" label={compact ? "" : "New spec"} accessibilityLabel="New spec" onPress={() => setCreating(true)} />
     </View>
   );
 
@@ -286,7 +283,7 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
     <View style={{ padding: 28, gap: 8, alignItems: "flex-start" }}>
       <Text style={{ color: c.foreground, fontSize: FONT.title, fontWeight: "600" }}>No spec folders yet</Text>
       <Text style={{ color: c.foregroundMuted, fontSize: FONT.body, maxWidth: 520 }}>
-        Mission Control reads docs/specs (or specs) in each project on {snapshot.hostLabel}. New spec creates docs/specs with your first spec in it.
+        Mission Control reads docs/specs (or specs) in each project on {snapshot.hostLabel}. Add .md files there to see them here.
       </Text>
     </View>
   ) : null;
@@ -339,22 +336,6 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
     </ScrollView>
   );
 
-  const createModal = (
-    <NewSpec
-      theme={theme}
-      open={creating}
-      projects={projects}
-      initialProject={project ?? current?.spec.projectId ?? null}
-      initialScope={current?.spec.scope ?? null}
-      onClose={() => setCreating(false)}
-      onCreated={(projectId, path) => {
-        setCreating(false);
-        setSelected(`${projectId}:${path}`);
-        setFilter(null);
-      }}
-    />
-  );
-
   if (view === "map") {
     return (
       <View style={{ flex: 1, backgroundColor: c.surface0 }}>
@@ -372,7 +353,6 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
             }}
           />
         )}
-        {createModal}
       </View>
     );
   }
@@ -388,7 +368,6 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
             {empty ?? list}
           </>
         )}
-        {createModal}
       </View>
     );
   }
@@ -410,7 +389,6 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
           </View>
         </View>
       )}
-      {createModal}
     </View>
   );
 }
@@ -847,142 +825,5 @@ function SpecMap({
         </Pressable>
       ))}
     </ScrollView>
-  );
-}
-
-// ---------------------------------------------------------------------------------------------
-// New spec
-// ---------------------------------------------------------------------------------------------
-
-function NewSpec({
-  theme,
-  open,
-  projects,
-  initialProject,
-  initialScope,
-  onClose,
-  onCreated,
-}: {
-  theme: PluginTheme;
-  open: boolean;
-  projects: SpecProject[];
-  initialProject: string | null;
-  /** Module of the spec in view, to start a sibling. */
-  initialScope: string | null;
-  onClose: () => void;
-  onCreated: (projectId: string, path: string) => void;
-}) {
-  const c = theme.colors;
-  const create = useRpc(specCreate);
-  const toast = useToast();
-  const [projectId, setProjectId] = useState<string | null>(initialProject);
-  const [title, setTitle] = useState("");
-  const [scope, setScope] = useState("");
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (open) {
-      setProjectId(initialProject ?? projects.find((entry) => entry.folder)?.id ?? projects[0]?.id ?? null);
-      setTitle("");
-      const startProject = initialProject ?? projects.find((entry) => entry.folder)?.id ?? null;
-      setScope(startProject === initialProject && initialScope ? initialScope : "");
-    }
-  }, [open, initialProject, initialScope, projects]);
-  const target = projects.find((entry) => entry.id === projectId);
-  const scoped = !!target?.prefix;
-  const scopeOk = !scoped || /^\d{2}$/.test(scope);
-  const nextInScope = (() => {
-    if (!target?.prefix || !/^\d{2}$/.test(scope)) return "NN";
-    const used = target.specs.filter((spec) => spec.scope === scope).map((spec) => Number(spec.num.slice(2)));
-    return String(Math.max(0, ...used) + 1).padStart(2, "0");
-  })();
-  const slug = title.trim() ? title.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : "title";
-  const preview = scoped ? `${target?.folder}/${target?.prefix}-${/^\d{2}$/.test(scope) ? scope : "AA"}${nextInScope}-${slug}.md` : `${target?.folder ?? "docs/specs"}/NN-${slug}.md`;
-
-  async function submit() {
-    if (!projectId || !title.trim() || !scopeOk) return;
-    setBusy(true);
-    try {
-      const result = await create({ projectId, title: title.trim(), scope: scoped ? scope : null });
-      if (result.ok && result.path) {
-        toast.show(result.message);
-        onCreated(projectId, result.path);
-      } else toast.error(result.message);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal title="New spec" open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <Modal.Content>
-        <View style={{ gap: 12, minWidth: 320 }}>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {projects.map((entry) => {
-              const on = entry.id === projectId;
-              return (
-                <Pressable
-                  key={entry.id}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected: on }}
-                  onPress={() => setProjectId(entry.id)}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 10, borderRadius: 7, borderWidth: 1, borderColor: on ? c.foreground : c.border }}
-                >
-                  <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: projectColor(entry.name) }} />
-                  <Text style={{ color: c.foreground, fontSize: FONT.body, fontWeight: on ? "600" : "500" }}>{entry.name}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          <TextInput
-            accessibilityLabel="Spec title"
-            value={title}
-            onChangeText={setTitle}
-            placeholder="Title, e.g. Partial refunds"
-            placeholderTextColor={c.foregroundMuted}
-            onSubmitEditing={() => void submit()}
-            style={{ height: 36, borderWidth: 1, borderColor: c.border, borderRadius: 8, paddingHorizontal: 10, color: c.foreground, fontSize: FONT.row, backgroundColor: c.surface1 }}
-          />
-          {scoped ? (
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>Module</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-                {(target?.scopes ?? []).map((entry) => {
-                  const on = entry === scope;
-                  return (
-                    <Pressable
-                      key={entry}
-                      accessibilityRole="radio"
-                      accessibilityState={{ selected: on }}
-                      accessibilityLabel={`Module ${entry}`}
-                      onPress={() => setScope(entry)}
-                      style={{ height: 28, minWidth: 40, paddingHorizontal: 8, borderRadius: 7, borderWidth: 1, borderColor: on ? c.foreground : c.border, alignItems: "center", justifyContent: "center" }}
-                    >
-                      <Text style={{ color: c.foreground, fontSize: FONT.body, fontFamily: MONO, fontWeight: on ? "700" : "500" }}>{entry}</Text>
-                    </Pressable>
-                  );
-                })}
-                <TextInput
-                  accessibilityLabel="Other module, two digits"
-                  value={target?.scopes.includes(scope) ? "" : scope}
-                  onChangeText={(text: string) => setScope(text.replace(/\D/g, "").slice(0, 2))}
-                  placeholder="new"
-                  placeholderTextColor={c.foregroundMuted}
-                  style={{ width: 56, height: 28, borderWidth: 1, borderColor: c.border, borderRadius: 7, paddingHorizontal: 8, color: c.foreground, fontFamily: MONO, fontSize: FONT.body, backgroundColor: c.surface1 }}
-                />
-              </View>
-            </View>
-          ) : null}
-          <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>
-            Creates <Text style={{ fontFamily: MONO }}>{preview}</Text> as a draft, with Goal, User stories and Acceptance. Not committed.
-          </Text>
-          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
-            <Button theme={theme} label="Cancel" onPress={onClose} />
-            <Button theme={theme} primary icon="plus" label="Create" busy={busy} disabled={!projectId || !title.trim() || !scopeOk} onPress={() => void submit()} />
-          </View>
-        </View>
-      </Modal.Content>
-    </Modal>
   );
 }
