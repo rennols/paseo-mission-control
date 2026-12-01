@@ -286,6 +286,27 @@ export const ChangedFileSchema = z.object({
 });
 export type ChangedFile = z.output<typeof ChangedFileSchema>;
 
+/** A note you left on one line of the diff while reviewing. It goes to the agent with Request changes. */
+export const ReviewCommentSchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  /** Line number in the new file, or in the old file for a removed line. Null for a note on the whole file. */
+  line: z.number().int().nullable(),
+  side: z.enum(["new", "old"]),
+  /** The line's text, so the note still makes sense after the file changes. */
+  quote: z.string().default(""),
+  text: z.string(),
+  at: z.number(),
+});
+export type ReviewComment = z.output<typeof ReviewCommentSchema>;
+
+/** Why an item is not ready to open a PR yet. Computed on each snapshot from the checks the agent ran. */
+export const BlockerSchema = z.object({
+  kind: z.enum(["check_failed", "no_checks"]),
+  text: z.string(),
+});
+export type Blocker = z.output<typeof BlockerSchema>;
+
 export const InboxItemSchema = z.object({
   /** The agent id: one item per agent. */
   id: z.string(),
@@ -314,6 +335,12 @@ export const InboxItemSchema = z.object({
   commitsAhead: z.number(),
   diffExcerpt: z.string(),
   diffTruncated: z.boolean(),
+  /** Files you marked viewed, with the file's size when you did: a file that changed since shows unviewed again. */
+  viewed: z.array(z.object({ path: z.string(), sig: z.string() })).default([]),
+  comments: z.array(ReviewCommentSchema).default([]),
+  /** Ready to open a PR: every check the agent ran passed. Computed on each snapshot. */
+  ready: z.boolean().default(true),
+  blockers: z.array(BlockerSchema).default([]),
   state: z.enum(["open", "pr_opened", "sent_back"]),
   prUrl: z.string().nullable(),
   resolvedAt: z.number().nullable(),
@@ -360,6 +387,28 @@ export const inboxFileDiff = defineRpc({
   name: "inbox.file.diff",
   input: z.object({ itemId: z.string(), path: z.string().min(1).max(1000) }),
   output: z.object({ ok: z.boolean(), message: z.string(), diff: z.string(), truncated: z.boolean() }),
+});
+
+/** Marks one file viewed (or not) while reviewing. Stored with the item, so it survives a reload. */
+export const inboxMarkViewed = defineRpc({
+  name: "inbox.review.viewed",
+  input: z.object({ itemId: z.string(), path: z.string().min(1).max(1000), viewed: z.boolean() }),
+  output: ActionResult,
+});
+
+/** Adds a note on one diff line, or removes one (text empty and commentId set). */
+export const inboxComment = defineRpc({
+  name: "inbox.review.comment",
+  input: z.object({
+    itemId: z.string(),
+    commentId: z.string().nullable().default(null),
+    path: z.string().min(1).max(1000),
+    line: z.number().int().nullable(),
+    side: z.enum(["new", "old"]),
+    quote: z.string().max(500).default(""),
+    text: z.string().trim().max(4000),
+  }),
+  output: ActionResult,
 });
 
 /** Counts for the tab labels: open review items and queued tasks. */

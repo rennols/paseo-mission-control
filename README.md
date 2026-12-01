@@ -147,6 +147,27 @@ from different versions of a file, ranges are measured from the first agent's ve
 can over-report. If one agent merges the other's branch into its own and keeps editing, the merged
 lines can show as an overlap until the other agent is archived.
 
+## Review loop
+
+The Review tab is where finished work waits for you, with the diff at the centre. It is one list
+for this host, oldest first; each item carries a tag with its project's name.
+
+1. **Ready gate.** An agent that ends a turn with changes in its worktree is listed under **Ready
+   for review** when every check it ran in that turn passed. If a check failed, or it ran none, it
+   goes under **Not ready yet** with the reason and a one-click fix (**Send back the failure** or
+   **Ask it to test**). The fix fills in the note; sending is still your click. A turn that ends with
+   a question, or an agent waiting on a permission, stays in Needs you. The tab count is the Ready
+   count. The plugin runs no checks of its own.
+2. **Review.** Open an item for a file list with viewed ticks and a progress ring, and the selected
+   file's diff with line numbers. Click a line to leave a comment. On a desk: `j` / `k` next and
+   previous file, `v` mark viewed (and jump to the next unviewed file). Viewed marks and comments are
+   saved with the item; a file that changes after you viewed it shows unviewed again.
+3. **Decide.** **Approve & open PR** shows Commit → Push → Open PR and runs from a second click.
+   **Request changes** turns your comments (file:line, the quoted line, your note) into the agent's
+   next prompt, with a preview.
+
+On a phone the list shows the same lanes; the detail keeps the file list and Open PR / Send back.
+
 ## Queue plans
 
 Queue a plan (Queue tab) queues a folder of spec files as tasks with dependencies, for example

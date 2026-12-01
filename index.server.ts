@@ -6,7 +6,9 @@ import {
   addPlan,
   addTask,
   commitAndOpenPr,
+  inboxComment,
   inboxFileDiff,
+  inboxMarkViewed,
   inboxWatch,
   moveTaskUp,
   previewPlan,
@@ -284,6 +286,8 @@ export default function contribute(server: PluginServerContext) {
     return inbox.sendBack(api, input);
   });
   paseo.handle(inboxFileDiff, async (input) => inbox.fileDiff(input));
+  paseo.handle(inboxMarkViewed, async (input) => inbox.markViewed(input));
+  paseo.handle(inboxComment, async (input) => inbox.comment(input));
 
   return async () => {
     queue.stop();

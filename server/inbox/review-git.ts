@@ -176,7 +176,7 @@ export async function readReview(cwd: string, preferredBase: string | null): Pro
   }
 }
 
-const FILE_DIFF_LINES = 400;
+const FILE_DIFF_LINES = 2000;
 
 /**
  * One file's diff against the merge base with the base branch (read-only). Untracked files are read
