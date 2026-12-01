@@ -10,7 +10,7 @@
  * Stages come from the queue (a task queued from the spec) and the Review inbox (its PR).
  */
 import { type FSWatcher, watch } from "node:fs";
-import { mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import type { QueueSnapshot, StepStatus } from "../../shared/queue";
