@@ -9,10 +9,11 @@
  */
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { ExternalLink, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { commitAndOpenPr, inboxFileDiff, sendBack, type ChangedFile, type InboxItem, type InboxSnapshot } from "../shared/queue";
+import { commitAndOpenPr, inboxFileDiff, prForget, prSendToAgent, sendBack, type ChangedFile, type InboxItem, type InboxSnapshot, type TrackedPr } from "../shared/queue";
+import { ciFailureNote } from "../shared/review";
 import type { LineIconName } from "./line-icons";
 import { Button, FONT, LineIcon, MONO, tint } from "./parts";
 import { Avatar, Caps, SvgBox } from "./queue-board";
@@ -199,7 +200,10 @@ function ListPane({
       {ready.length > 0 ? (
         <View style={{ gap: 2 }}>
           {ready.map((item) => (
-            <Tile key={item.id} theme={theme} palette={palette} item={item} now={snapshot.generatedAt} selected={item.id === selectedId} compact={compact} onPress={() => onSelect(item.id)} />
+            <View key={item.id}>
+              <Tile theme={theme} palette={palette} item={item} now={snapshot.generatedAt} selected={item.id === selectedId} compact={compact} onPress={() => onSelect(item.id)} />
+              <RoundChip theme={theme} item={item} />
+            </View>
           ))}
         </View>
       ) : null}
@@ -219,12 +223,196 @@ function ListPane({
             ? notReady.map((item) => (
                 <View key={item.id}>
                   <Tile theme={theme} palette={palette} item={item} now={snapshot.generatedAt} selected={item.id === selectedId} compact={compact} onPress={() => onSelect(item.id)} />
+                  <RoundChip theme={theme} item={item} />
                   <Blockers theme={theme} palette={palette} item={item} onFix={() => onFix(item.id)} onReview={() => onSelect(item.id)} />
                 </View>
               ))
             : null}
         </View>
       ) : null}
+      {snapshot.prs.length > 0 ? <PrList theme={theme} prs={snapshot.prs} compact={compact} /> : null}
+    </View>
+  );
+}
+
+/** Round 2 and up: it came back after Request changes. Shows how much changed since your review. */
+function RoundChip({ theme, item }: { theme: PluginTheme; item: InboxItem }) {
+  if (item.round < 2) return null;
+  const open = item.comments.filter((comment) => comment.round < item.round && !comment.resolved).length;
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 44, paddingRight: 12, paddingBottom: 8, marginTop: -4 }}>
+      <Chip theme={theme} tone={theme.colors.statusWarning}>
+        <LineIcon name="undo-2" size={13} color={theme.colors.statusWarning} />
+        <Text style={{ color: theme.colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
+          Round {item.round} · {item.sinceReview.length} file{item.sinceReview.length === 1 ? "" : "s"} changed since your review
+        </Text>
+      </Chip>
+      {open > 0 ? (
+        <Chip theme={theme}>
+          <LineIcon name="message-square-text" size={13} color={theme.colors.statusWarning} />
+          <Text style={{ color: theme.colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{open} to check</Text>
+        </Chip>
+      ) : null}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Opened PRs
+// ---------------------------------------------------------------------------------------------
+
+function PrStatusChips({ theme, pr }: { theme: PluginTheme; pr: TrackedPr }) {
+  const text = { color: theme.colors.foreground, fontSize: FONT.meta, fontWeight: "600" as const };
+  const chips: ReactNode[] = [];
+  if (pr.state === "merged") {
+    chips.push(
+      <Chip key="state" theme={theme} tone={theme.colors.accent}>
+        <LineIcon name="git-merge" size={13} color={theme.colors.accent} />
+        <Text style={text}>Merged</Text>
+      </Chip>,
+    );
+  } else if (pr.state === "closed") {
+    chips.push(
+      <Chip key="state" theme={theme}>
+        <LineIcon name="git-pull-request-closed" size={13} color={theme.colors.foregroundMuted} />
+        <Text style={text}>Closed</Text>
+      </Chip>,
+    );
+  } else {
+    if (pr.checks === "pending")
+      chips.push(
+        <Chip key="checks" theme={theme} tone={theme.colors.statusWarning}>
+          <LineIcon name="clock" size={13} color={theme.colors.statusWarning} />
+          <Text style={text}>Checks running</Text>
+        </Chip>,
+      );
+    if (pr.checks === "passing")
+      chips.push(
+        <Chip key="checks" theme={theme} tone={theme.colors.statusSuccess}>
+          <LineIcon name="check" size={13} color={theme.colors.statusSuccess} />
+          <Text style={text}>Checks passed</Text>
+        </Chip>,
+      );
+    if (pr.checks === "failing")
+      chips.push(
+        <Chip key="checks" theme={theme} tone={theme.colors.statusDanger}>
+          <LineIcon name="x" size={13} color={theme.colors.statusDanger} />
+          <Text style={[text, { maxWidth: 220 }]} numberOfLines={1}>
+            CI failed{pr.failedChecks.length > 0 ? ` · ${pr.failedChecks.join(", ")}` : ""}
+          </Text>
+        </Chip>,
+      );
+    if (pr.review === "approved")
+      chips.push(
+        <Chip key="review" theme={theme} tone={theme.colors.statusSuccess}>
+          <LineIcon name="user-round" size={13} color={theme.colors.statusSuccess} />
+          <Text style={text}>Approved</Text>
+        </Chip>,
+      );
+    if (pr.review === "changes_requested")
+      chips.push(
+        <Chip key="review" theme={theme} tone={theme.colors.statusWarning}>
+          <LineIcon name="user-round" size={13} color={theme.colors.statusWarning} />
+          <Text style={text}>Changes requested</Text>
+        </Chip>,
+      );
+  }
+  if (pr.error && pr.state !== "merged" && pr.state !== "closed")
+    chips.push(
+      <Chip key="error" theme={theme}>
+        <LineIcon name="x" size={13} color={theme.colors.foregroundMuted} />
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.meta, maxWidth: 240 }} numberOfLines={1}>
+          {pr.error}
+        </Text>
+      </Chip>,
+    );
+  return <>{chips}</>;
+}
+
+function PrRow({ theme, pr, compact }: { theme: PluginTheme; pr: TrackedPr; compact: boolean }) {
+  const toast = useToast();
+  const send = useRpc(prSendToAgent);
+  const forget = useRpc(prForget);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const color = pr.state === "merged" ? theme.colors.accent : pr.state === "closed" ? theme.colors.foregroundMuted : pr.checks === "failing" ? theme.colors.statusDanger : theme.colors.statusSuccess;
+  const icon: LineIconName = pr.state === "merged" ? "git-merge" : pr.state === "closed" ? "git-pull-request-closed" : "git-pull-request";
+
+  async function go(): Promise<void> {
+    if (!note?.trim()) return;
+    setBusy(true);
+    try {
+      const result = await send({ url: pr.url, note: note.trim() });
+      if (result.ok) {
+        toast.show(result.message);
+        setNote(null);
+      } else toast.error(result.message);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <View style={{ paddingHorizontal: 12, paddingVertical: 10, gap: 6, borderRadius: 12 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <View style={{ width: 22, alignItems: "center" }}>
+          <LineIcon name={icon} size={18} color={color} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <ExternalLink href={pr.url} accessibilityLabel={`Open PR ${pr.number ?? ""}: ${pr.title}`}>
+            <Text style={{ color: theme.colors.foreground, fontSize: FONT.row, fontWeight: "600" }} numberOfLines={1}>
+              {pr.title} <Text style={{ color: theme.colors.foregroundMuted, fontWeight: "400" }}>#{pr.number ?? "?"}</Text>
+            </Text>
+          </ExternalLink>
+        </View>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Stop following PR ${pr.number ?? ""}`} hitSlop={8} onPress={() => void forget({ url: pr.url }).catch(() => undefined)}>
+          <LineIcon name="x" size={14} color={theme.colors.foregroundMuted} />
+        </Pressable>
+      </View>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 32 }}>
+        <ProjectTag theme={theme} name={pr.projectName} compact={compact} />
+        <PrStatusChips theme={theme} pr={pr} />
+        {pr.state === "open" && pr.checks === "failing" && note === null ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Send the CI failure to the agent" onPress={() => setNote(ciFailureNote(pr))} style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}>
+            <Chip theme={theme}>
+              <LineIcon name="undo-2" size={13} color={theme.colors.statusWarning} />
+              <Text style={{ color: theme.colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>Send failure to agent</Text>
+            </Chip>
+          </Pressable>
+        ) : null}
+      </View>
+      {note !== null ? (
+        <View style={{ marginLeft: 32, borderWidth: 1.5, borderColor: theme.colors.statusWarning, borderRadius: 12, padding: 10, gap: 8, backgroundColor: theme.colors.surface1 }}>
+          <TextInput
+            accessibilityLabel="Note for the agent"
+            multiline
+            autoFocus
+            value={note}
+            onChangeText={setNote}
+            style={{ minHeight: 96, textAlignVertical: "top", borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: FONT.body, color: theme.colors.foreground, backgroundColor: theme.colors.surface0 }}
+          />
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button theme={theme} primary icon="send" label="Send to the agent" busy={busy} disabled={busy || !note.trim()} onPress={() => void go()} />
+            <Button theme={theme} label="Cancel" disabled={busy} onPress={() => setNote(null)} />
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function PrList({ theme, prs, compact }: { theme: PluginTheme; prs: TrackedPr[]; compact: boolean }) {
+  return (
+    <View style={{ marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: theme.colors.border, gap: 2 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 4, paddingVertical: 8 }}>
+        <LineIcon name="git-pull-request" size={13} color={theme.colors.foregroundMuted} />
+        <Caps theme={theme}>OPENED PRS · {prs.length}</Caps>
+      </View>
+      {prs.map((pr) => (
+        <PrRow key={pr.url} theme={theme} pr={pr} compact={compact} />
+      ))}
     </View>
   );
 }

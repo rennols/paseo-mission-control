@@ -164,7 +164,18 @@ for this host, oldest first; each item carries a tag with its project's name.
    saved with the item; a file that changes after you viewed it shows unviewed again.
 3. **Decide.** **Approve & open PR** shows Commit → Push → Open PR and runs from a second click.
    **Request changes** turns your comments (file:line, the quoted line, your note) into the agent's
-   next prompt, with a preview.
+   next prompt, with a preview. Both remember the worktree as you saw it (a snapshot tree, like the
+   turn summary's).
+4. **Round 2.** When the agent finishes again, the item comes back marked Round 2 and opens on
+   **Since review**: only the files that changed after you sent it back, diffed against what you saw
+   (**All changes** shows the whole branch again). Your earlier comments sit above their file's
+   diff; mark each **Addressed**. Ones you leave open go back with the next Request changes, under
+   "Still open from my last review".
+5. **Opened PRs.** A PR opened here is followed with `gh pr view` (read-only: when the tab opens and
+   every 3 minutes while one is open) until it is merged or closed, then kept for a day: checks
+   running, passed or failed, review approved or changes requested, merged. When CI fails, **Send
+   failure to agent** fills in a note naming the failed checks; sending it is a click. The × stops
+   following a PR.
 
 On a phone the list shows the same lanes; the detail keeps the file list and Open PR / Send back.
 

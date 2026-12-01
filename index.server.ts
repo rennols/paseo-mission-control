@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { DEFAULT_CHAT_SETTINGS, chatSettings, chatSettingsWatch, type ChatSettings } from "./shared/chat";
 import { dismissNeed, extendTime, liveWatch, needsCountWatch, respondPermission, rowBadgesWatch, sendHint } from "./shared/live";
@@ -9,6 +10,9 @@ import {
   inboxComment,
   inboxFileDiff,
   inboxMarkViewed,
+  inboxResolveComment,
+  prForget,
+  prSendToAgent,
   inboxWatch,
   moveTaskUp,
   previewPlan,
@@ -30,6 +34,7 @@ import {
   type WatchdogSettings,
 } from "./shared/settings";
 import { createInbox } from "./server/inbox/inbox";
+import { takeSnapshot } from "./server/chat/snapshot";
 import { createSummaryService } from "./server/chat/summary";
 import { createFeed } from "./server/live/feed";
 import { createHostsService } from "./server/live/hosts";
@@ -144,7 +149,14 @@ export default function contribute(server: PluginServerContext) {
 
   const catalog = createCatalog();
   const queue = createTaskQueue(paseo, registry, store, catalog, () => queueLimits, log, needs);
-  const inbox = createInbox(paseo, registry, store, { taskForAgent: (agentId) => queue.taskForAgent(agentId) }, log);
+  const snapshotDirectory = path.join(resolveStateDirectory(), "snapshots");
+  const inbox = createInbox(
+    paseo,
+    registry,
+    store,
+    { taskForAgent: (agentId) => queue.taskForAgent(agentId), snapshot: (cwd) => takeSnapshot(cwd, snapshotDirectory) },
+    log,
+  );
   queue.setReviewLookup((agentId) => store.state.inbox.some((item) => item.agentId === agentId && item.state === "open"));
   const report = () =>
     buildReport({
@@ -288,6 +300,12 @@ export default function contribute(server: PluginServerContext) {
   paseo.handle(inboxFileDiff, async (input) => inbox.fileDiff(input));
   paseo.handle(inboxMarkViewed, async (input) => inbox.markViewed(input));
   paseo.handle(inboxComment, async (input) => inbox.comment(input));
+  paseo.handle(inboxResolveComment, async (input) => inbox.resolveComment(input));
+  paseo.handle(prSendToAgent, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return inbox.sendToPrAgent(api, input);
+  });
+  paseo.handle(prForget, async (input) => inbox.forgetPr(input.url));
 
   return async () => {
     queue.stop();

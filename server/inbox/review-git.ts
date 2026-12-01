@@ -210,3 +210,20 @@ export async function readFileDiff(cwd: string, preferredBase: string | null, fi
 export function hasChanges(state: ReviewState): boolean {
   return state.uncommitted || state.commitsAhead > 0 || state.files.length > 0;
 }
+
+/** Files that differ between two snapshot trees (your last review and now), repo-relative. */
+export async function changedBetween(root: string, from: string, to: string): Promise<string[]> {
+  if (from === to) return [];
+  const out = await runGit(root, ["diff", "--name-only", "-z", "--no-renames", from, to]);
+  return out.split("\0").filter(Boolean);
+}
+
+/** One file's diff between two snapshot trees, in the same shape as `readFileDiff`. */
+export async function readDiffBetween(root: string, from: string, to: string, filePath: string): Promise<{ diff: string; truncated: boolean }> {
+  const out = await runGit(root, ["diff", from, to, "--no-color", "--no-ext-diff", "--", filePath]);
+  const lines = out.split("\n");
+  const start = lines.findIndex((line) => line.startsWith("@@") || line.startsWith("Binary"));
+  const text = start >= 0 ? lines.slice(start).join("\n") : "";
+  const kept = text.split("\n");
+  return { diff: kept.slice(0, FILE_DIFF_LINES).join("\n"), truncated: kept.length > FILE_DIFF_LINES };
+}

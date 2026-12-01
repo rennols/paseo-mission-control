@@ -115,3 +115,22 @@ describe("parsing", () => {
     expect(findUrl("nothing")).toBeNull();
   });
 });
+
+describe("since your review", () => {
+  it("lists and diffs only what changed between two snapshots", async () => {
+    const { takeSnapshot } = await import("../server/chat/snapshot");
+    const { changedBetween, readDiffBetween } = await import("../server/inbox/review-git");
+    const { worktree } = repoWithWorktree();
+    const scratch = mkdtempSync(path.join(tmpdir(), "mc-snap-"));
+    writeFileSync(path.join(worktree, "a.txt"), "one\ntwo changed\n");
+    writeFileSync(path.join(worktree, "b.txt"), "new file\n");
+    const reviewed = await takeSnapshot(worktree, scratch);
+    writeFileSync(path.join(worktree, "b.txt"), "new file\nfixed after review\n");
+    const now = await takeSnapshot(worktree, scratch);
+    expect(reviewed && now).toBeTruthy();
+    expect(await changedBetween(now!.root, reviewed!.tree, now!.tree)).toEqual(["b.txt"]);
+    const diff = await readDiffBetween(now!.root, reviewed!.tree, now!.tree, "b.txt");
+    expect(diff.diff.split("\n")).toEqual(["@@ -1 +1,2 @@", " new file", "+fixed after review", ""]);
+    expect(await changedBetween(now!.root, now!.tree, now!.tree)).toEqual([]);
+  });
+});

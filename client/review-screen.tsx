@@ -11,7 +11,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import { inboxComment, inboxFileDiff, inboxMarkViewed, sendBack, type ChangedFile, type InboxItem, type ReviewComment } from "../shared/queue";
+import { inboxComment, inboxFileDiff, inboxMarkViewed, inboxResolveComment, sendBack, type ChangedFile, type InboxItem, type ReviewComment } from "../shared/queue";
 import { changesPrompt, viewedPaths } from "../shared/review";
 import { Button, FONT, LineIcon, MONO, tint } from "./parts";
 import { SvgBox } from "./queue-board";
@@ -60,7 +60,27 @@ function webDocument(): WebDocument | null {
 // File list
 // ---------------------------------------------------------------------------------------------
 
-function FileItem({ theme, file, active, viewed, comments, onPress }: { theme: PluginTheme; file: ChangedFile; active: boolean; viewed: boolean; comments: number; onPress: () => void }) {
+function FileItem({
+  theme,
+  file,
+  active,
+  viewed,
+  comments,
+  changed = false,
+  dim = false,
+  onPress,
+}: {
+  theme: PluginTheme;
+  file: ChangedFile;
+  active: boolean;
+  viewed: boolean;
+  comments: number;
+  /** Changed since your last review (round 2, Since review). */
+  changed?: boolean;
+  /** Unchanged since your last review: shown faded. */
+  dim?: boolean;
+  onPress: () => void;
+}) {
   const { dir, name } = split(file.path);
   const mark = viewed ? (
     <LineIcon name="check" size={14} color={theme.colors.statusSuccess} />
@@ -73,7 +93,7 @@ function FileItem({ theme, file, active, viewed, comments, onPress }: { theme: P
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
-      accessibilityLabel={`${file.path}${viewed ? ", viewed" : ""}${comments ? `, ${comments} comment${comments === 1 ? "" : "s"}` : ""}${file.untracked ? ", new" : file.deleted ? ", deleted" : ""}`}
+      accessibilityLabel={`${file.path}${changed ? ", changed since your review" : dim ? ", unchanged since your review" : ""}${viewed ? ", viewed" : ""}${comments ? `, ${comments} comment${comments === 1 ? "" : "s"}` : ""}${file.untracked ? ", new" : file.deleted ? ", deleted" : ""}`}
       onPress={onPress}
       style={({ pressed }) => ({
         flexDirection: "row",
@@ -83,6 +103,7 @@ function FileItem({ theme, file, active, viewed, comments, onPress }: { theme: P
         paddingVertical: 6,
         borderRadius: 8,
         backgroundColor: active ? theme.colors.surface2 : pressed ? tint(theme.colors.foreground, 0.05) : "transparent",
+        opacity: dim && !active ? 0.45 : 1,
       })}
     >
       <View style={{ width: 16, alignItems: "center" }}>{mark}</View>
@@ -90,6 +111,12 @@ function FileItem({ theme, file, active, viewed, comments, onPress }: { theme: P
         <Text style={{ color: theme.colors.foregroundMuted }}>{dir}</Text>
         <Text style={{ color: theme.colors.foreground, fontWeight: "700", textDecorationLine: file.deleted ? "line-through" : "none" }}>{name}</Text>
       </Text>
+      {changed ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 6, height: 18, borderRadius: 999, backgroundColor: tint(theme.colors.statusWarning, 0.16) }}>
+          <LineIcon name="undo-2" size={10} color={theme.colors.statusWarning} />
+          <Text style={{ color: theme.colors.statusWarning, fontSize: 10.5, fontWeight: "700" }}>new</Text>
+        </View>
+      ) : null}
       {file.untracked ? <LineIcon name="file-plus" size={13} color={theme.colors.statusSuccess} /> : file.deleted ? <LineIcon name="file-minus" size={13} color={theme.colors.statusDanger} /> : null}
       <Delta theme={theme} added={file.added} removed={file.removed} />
     </Pressable>
@@ -161,15 +188,51 @@ function DiffView({
   file,
   diff,
   comments,
+  earlier,
 }: {
   theme: PluginTheme;
   item: InboxItem;
   file: ChangedFile;
   diff: Diff | undefined;
   comments: ReviewComment[];
+  /** Comments on this file from earlier rounds, shown above the diff with an Addressed toggle. */
+  earlier: ReviewComment[];
 }) {
   const toast = useToast();
   const saveComment = useRpc(inboxComment);
+  const resolveComment = useRpc(inboxResolveComment);
+
+  async function toggleResolved(comment: ReviewComment): Promise<void> {
+    try {
+      const result = await resolveComment({ itemId: item.id, commentId: comment.id, resolved: !comment.resolved });
+      if (!result.ok) toast.error(result.message);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  const earlierPanel =
+    earlier.length > 0 ? (
+      <View style={{ marginHorizontal: 16, marginTop: 10, marginBottom: 4, gap: 6 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700", letterSpacing: 0.8 }}>FROM YOUR LAST REVIEW</Text>
+        {earlier.map((comment) => {
+          const done = comment.resolved;
+          const tone = done ? theme.colors.statusSuccess : theme.colors.statusWarning;
+          return (
+            <View key={comment.id} style={{ flexDirection: "row", gap: 10, alignItems: "flex-start", borderWidth: 1, borderColor: theme.colors.border, borderLeftWidth: 3, borderLeftColor: tone, borderRadius: 10, backgroundColor: theme.colors.surface1, paddingHorizontal: 12, paddingVertical: 9, maxWidth: 860 }}>
+              <View style={{ paddingTop: 2 }}>
+                <LineIcon name={done ? "check" : "message-square-text"} size={14} color={tone} />
+              </View>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.meta }}>{comment.line === null ? "Whole file" : `Line ${comment.line}${comment.side === "old" ? " (removed)" : ""}`}{comment.quote.trim() ? ` · ${comment.quote.trim().slice(0, 80)}` : ""}</Text>
+                <Text style={{ color: done ? theme.colors.foregroundMuted : theme.colors.foreground, fontSize: FONT.body, lineHeight: 19, textDecorationLine: done ? "line-through" : "none" }}>{comment.text}</Text>
+              </View>
+              <Button theme={theme} icon={done ? "undo-2" : "check"} label={done ? "Open again" : "Addressed"} onPress={() => void toggleResolved(comment)} accessibilityLabel={done ? "Mark this comment open again" : "Mark this comment addressed"} />
+            </View>
+          );
+        })}
+      </View>
+    ) : null;
   const [draft, setDraft] = useState<{ line: number; side: "new" | "old"; quote: string } | null>(null);
   useEffect(() => setDraft(null), [file.path]);
 
@@ -199,14 +262,27 @@ function DiffView({
   }
 
   if (!diff || diff === "loading") {
-    return <Text style={{ padding: 20, color: theme.colors.foregroundMuted, fontSize: FONT.body }}>Reading the diff…</Text>;
+    return (
+      <View>
+        {earlierPanel}
+        <Text style={{ padding: 20, color: theme.colors.foregroundMuted, fontSize: FONT.body }}>Reading the diff…</Text>
+      </View>
+    );
   }
-  if (diff.message) return <Text style={{ padding: 20, color: theme.colors.foregroundMuted, fontSize: FONT.body }}>{diff.message}</Text>;
+  if (diff.message) {
+    return (
+      <View>
+        {earlierPanel}
+        <Text style={{ padding: 20, color: theme.colors.foregroundMuted, fontSize: FONT.body }}>{diff.message}</Text>
+      </View>
+    );
+  }
 
   const at = (side: "new" | "old", line: number) => comments.filter((comment) => comment.side === side && comment.line === line);
   const muted = theme.colors.foregroundMuted;
   return (
     <View style={{ paddingVertical: 6 }}>
+      {earlierPanel}
       {diff.rows.map((row, index) => {
         if (row.kind === "hunk" || row.kind === "note") {
           return (
@@ -260,7 +336,8 @@ function RequestPanel({ theme, item, initialNote, onDone, onCancel }: { theme: P
   const back = useRpc(sendBack);
   const [note, setNote] = useState(initialNote);
   const [busy, setBusy] = useState(false);
-  const prompt = changesPrompt(item.comments, note, item.files);
+  const prompt = changesPrompt(item.comments, note, item.files, item.round);
+  const counted = item.comments.filter((comment) => comment.round >= item.round || !comment.resolved).length;
   async function go(): Promise<void> {
     setBusy(true);
     try {
@@ -280,11 +357,11 @@ function RequestPanel({ theme, item, initialNote, onDone, onCancel }: { theme: P
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <LineIcon name="undo-2" size={16} color={theme.colors.statusWarning} />
         <Text style={{ color: theme.colors.foreground, fontSize: FONT.body, fontWeight: "700", flex: 1 }}>Becomes its next prompt</Text>
-        {item.comments.length > 0 ? (
+        {counted > 0 ? (
           <Chip theme={theme} tone={theme.colors.statusWarning}>
             <LineIcon name="message-square-text" size={13} color={theme.colors.statusWarning} />
             <Text style={{ color: theme.colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
-              {item.comments.length} line comment{item.comments.length === 1 ? "" : "s"} included
+              {counted} comment{counted === 1 ? "" : "s"} included
             </Text>
           </Chip>
         ) : null}
@@ -295,11 +372,11 @@ function RequestPanel({ theme, item, initialNote, onDone, onCancel }: { theme: P
         autoFocus
         value={note}
         onChangeText={setNote}
-        placeholder={item.comments.length > 0 ? "Anything to add? (optional)" : "What should it change?"}
+        placeholder={counted > 0 ? "Anything to add? (optional)" : "What should it change?"}
         placeholderTextColor={theme.colors.foregroundMuted}
         style={{ minHeight: initialNote ? 110 : 70, textAlignVertical: "top", borderWidth: 1, borderColor: theme.colors.border, borderRadius: 9, paddingHorizontal: 10, paddingVertical: 8, fontSize: FONT.body, color: theme.colors.foreground, backgroundColor: theme.colors.surface0 }}
       />
-      {item.comments.length > 0 ? (
+      {counted > 0 ? (
         <ScrollView style={{ maxHeight: 160, borderRadius: 9, backgroundColor: theme.colors.surface0, borderWidth: 1, borderColor: theme.colors.border }} contentContainerStyle={{ padding: 10 }}>
           <Text selectable style={{ fontFamily: MONO, fontSize: FONT.meta, lineHeight: 18, color: theme.colors.foregroundMuted }}>
             {prompt}
@@ -345,8 +422,16 @@ export function ReviewScreen({
   const { title, asked } = headline(item);
   const viewed = useMemo(() => viewedPaths(item), [item]);
   const paths = useMemo(() => item.files.map((file) => file.path), [item.files]);
-  const [current, setCurrent] = useState<string | null>(() => nextUnviewed(paths, viewed, null) ?? paths[0] ?? null);
+  const canCompare = item.round > 1 && item.reviewedTree !== null;
+  const changedSince = useMemo(() => new Set(item.sinceReview), [item.sinceReview]);
+  // Round 2 and up opens on "since your review": only what changed after you sent it back.
+  const [since, setSince] = useState(canCompare);
+  const [current, setCurrent] = useState<string | null>(() => {
+    const changedFirst = canCompare ? paths.filter((path) => changedSince.has(path)) : [];
+    return (changedFirst.length > 0 ? nextUnviewed(changedFirst, viewed, null) ?? changedFirst[0] : null) ?? nextUnviewed(paths, viewed, null) ?? paths[0] ?? null;
+  });
   const [diffs, setDiffs] = useState<Record<string, Diff>>({});
+  const diffKey = (path: string) => `${since ? "since" : "all"}:${path}`;
   const [more, setMore] = useState(false);
   const file = item.files.find((candidate) => candidate.path === current) ?? item.files[0];
   const state = checkState(item);
@@ -356,13 +441,16 @@ export function ReviewScreen({
   useEffect(() => setDiffs({}), [item.finishedAt, item.linesAdded, item.linesRemoved]);
 
   useEffect(() => {
-    if (!file || diffs[file.path]) return;
+    if (!file) return;
+    const key = `${since ? "since" : "all"}:${file.path}`;
+    if (diffs[key]) return;
     const path = file.path;
-    setDiffs((was) => ({ ...was, [path]: "loading" }));
-    readDiff({ itemId: item.id, path })
-      .then((result) => setDiffs((was) => ({ ...was, [path]: result.ok ? { rows: parseDiff(result.diff), truncated: result.truncated, message: result.diff ? null : "No line changes." } : { rows: [], truncated: false, message: result.message } })))
-      .catch((error: unknown) => setDiffs((was) => ({ ...was, [path]: { rows: [], truncated: false, message: error instanceof Error ? error.message : String(error) } })));
-  }, [file, diffs, item.id, readDiff]);
+    const empty = since ? "No changes since your review." : "No line changes.";
+    setDiffs((was) => ({ ...was, [key]: "loading" }));
+    readDiff({ itemId: item.id, path, since })
+      .then((result) => setDiffs((was) => ({ ...was, [key]: result.ok ? { rows: parseDiff(result.diff), truncated: result.truncated, message: result.diff ? null : empty } : { rows: [], truncated: false, message: result.message } })))
+      .catch((error: unknown) => setDiffs((was) => ({ ...was, [key]: { rows: [], truncated: false, message: error instanceof Error ? error.message : String(error) } })));
+  }, [file, diffs, item.id, readDiff, since]);
 
   const move = useCallback(
     (step: 1 | -1) => {
@@ -406,7 +494,9 @@ export function ReviewScreen({
     return () => document.removeEventListener("keydown", onKey);
   }, [move, toggleViewed]);
 
-  const fileComments = (path: string) => item.comments.filter((comment) => comment.path === path);
+  const fileComments = (path: string) => item.comments.filter((comment) => comment.path === path && comment.round >= item.round);
+  const earlierComments = (path: string) => item.comments.filter((comment) => comment.path === path && comment.round < item.round);
+  const openCount = item.comments.filter((comment) => comment.round >= item.round || !comment.resolved).length;
   const isViewed = file ? viewed.has(file.path) : false;
   const checks = item.checks.length > 0 ? item.checks : item.failedChecks.map((line) => ({ command: line, passed: false, line: null }));
   const chipText = { color: theme.colors.foreground, fontSize: FONT.meta, fontWeight: "600" as const };
@@ -446,6 +536,26 @@ export function ReviewScreen({
             <Age theme={theme} item={item} now={now} />
           </View>
         </View>
+        {canCompare ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <Chip theme={theme} tone={theme.colors.statusWarning}>
+              <LineIcon name="undo-2" size={13} color={theme.colors.statusWarning} />
+              <Text style={{ color: theme.colors.foreground, fontSize: FONT.meta, fontWeight: "700" }}>
+                Round {item.round} · {item.sinceReview.length} changed
+              </Text>
+            </Chip>
+            <View accessibilityRole="tablist" style={{ flexDirection: "row", backgroundColor: theme.colors.surface2, borderRadius: 9, padding: 3, gap: 2 }}>
+              {([true, false] as const).map((option) => {
+                const on = since === option;
+                return (
+                  <Pressable key={String(option)} accessibilityRole="tab" accessibilityState={{ selected: on }} onPress={() => setSince(option)} style={{ paddingHorizontal: 10, height: 28, justifyContent: "center", borderRadius: 7, backgroundColor: on ? theme.colors.surface0 : "transparent" }}>
+                    <Text style={{ color: on ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{option ? "Since review" : "All changes"}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }} accessible accessibilityLabel={`${viewed.size} of ${item.files.length} files viewed`}>
           <SvgBox svg={ringSvg(viewed.size, item.files.length, theme.colors.surface2, theme.colors.statusSuccess)} width={34} height={34} color={theme.colors.foreground} />
           <View>
@@ -492,7 +602,7 @@ export function ReviewScreen({
           </View>
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 12, gap: 1 }}>
             {item.files.map((entry) => (
-              <FileItem key={entry.path} theme={theme} file={entry} active={entry.path === file?.path} viewed={viewed.has(entry.path)} comments={fileComments(entry.path).length} onPress={() => setCurrent(entry.path)} />
+              <FileItem key={entry.path} theme={theme} file={entry} active={entry.path === file?.path} viewed={viewed.has(entry.path)} comments={fileComments(entry.path).length + earlierComments(entry.path).filter((comment) => !comment.resolved).length} changed={since && changedSince.has(entry.path)} dim={since && !changedSince.has(entry.path)} onPress={() => setCurrent(entry.path)} />
             ))}
           </ScrollView>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 18, paddingVertical: 10, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
@@ -516,7 +626,7 @@ export function ReviewScreen({
                 <Button theme={theme} icon="chevron-right" label="Next file" onPress={() => move(1)} />
               </View>
               <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
-                <DiffView theme={theme} item={item} file={file} diff={diffs[file.path]} comments={fileComments(file.path)} />
+                <DiffView theme={theme} item={item} file={file} diff={diffs[diffKey(file.path)]} comments={fileComments(file.path)} earlier={earlierComments(file.path)} />
               </ScrollView>
             </>
           ) : (
@@ -532,13 +642,13 @@ export function ReviewScreen({
         </View>
       ) : (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 20, paddingVertical: 12, borderTopWidth: 1, borderTopColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}>
-          <LineIcon name="message-square-text" size={15} color={item.comments.length > 0 ? theme.colors.statusWarning : theme.colors.foregroundMuted} />
+          <LineIcon name="message-square-text" size={15} color={openCount > 0 ? theme.colors.statusWarning : theme.colors.foregroundMuted} />
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.body, flex: 1 }} numberOfLines={1}>
-            <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>{item.comments.length === 0 ? "No comments" : `${item.comments.length} comment${item.comments.length === 1 ? "" : "s"}`}</Text>
-            {item.comments.length > 0 ? " · sent to the agent with Request changes" : ""}
+            <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>{openCount === 0 ? "No open comments" : `${openCount} open comment${openCount === 1 ? "" : "s"}`}</Text>
+            {openCount > 0 ? " · sent to the agent with Request changes" : ""}
           </Text>
           {onOpenChat ? <Button theme={theme} icon="message-square" label="Chat" onPress={() => onOpenChat(item.agentId)} accessibilityLabel={`Open chat with ${title}`} /> : null}
-          <Button theme={theme} icon="undo-2" label={item.comments.length > 0 ? `Request changes · ${item.comments.length}` : "Request changes"} onPress={() => setMode("back")} accessibilityLabel={`Request changes from ${title}`} />
+          <Button theme={theme} icon="undo-2" label={openCount > 0 ? `Request changes · ${openCount}` : "Request changes"} onPress={() => setMode("back")} accessibilityLabel={`Request changes from ${title}`} />
           <Button theme={theme} primary icon="git-pull-request" label="Approve & open PR" onPress={() => setMode("pr")} accessibilityLabel={`Approve and open a PR for ${title}: check the steps first`} />
         </View>
       )}

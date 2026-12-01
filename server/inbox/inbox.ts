@@ -23,15 +23,22 @@ import type { PaseoAdapter } from "../paseo/adapter";
 import type { StateStore } from "../state/store";
 import { trailingQuestion } from "../watchdog/turn";
 import { commitPushAndOpenPr } from "./publish";
-import { hasChanges, readFileDiff, readReview, type ReviewState } from "./review-git";
+import { prNumber, readPr, type PrStatus } from "./pr-track";
+import { changedBetween, hasChanges, readDiffBetween, readFileDiff, readReview, type ReviewState } from "./review-git";
 
 const FEATURE = "inbox";
 const KEEP_RESOLVED_MS = 24 * 60 * 60_000;
 const SUMMARY_CHARS = 1_500;
+/** How often open PRs are re-read with `gh pr view` while any is open. */
+const PR_POLL_MS = 3 * 60_000;
 
 export interface InboxDeps {
   /** The queue task an agent ran, for its base branch. */
   taskForAgent(agentId: string): { id: string; baseRef: string | null } | undefined;
+  /** A snapshot tree of the worktree (see ../chat/snapshot.ts): what "since your review" compares with. */
+  snapshot(cwd: string): Promise<{ root: string; tree: string } | null>;
+  /** Reads a PR's state with gh. Replaced in tests. */
+  readPr?: (url: string, cwd: string) => Promise<PrStatus>;
 }
 
 export interface Inbox {
@@ -41,7 +48,12 @@ export interface Inbox {
   recheck(): Promise<void>;
   openPr(input: { itemId: string; title: string }): Promise<{ ok: boolean; message: string; prUrl: string | null }>;
   sendBack(paseo: PaseoApi, input: { itemId: string; note: string }): Promise<ActionResult>;
-  fileDiff(input: { itemId: string; path: string }): Promise<{ ok: boolean; message: string; diff: string; truncated: boolean }>;
+  fileDiff(input: { itemId: string; path: string; since?: boolean }): Promise<{ ok: boolean; message: string; diff: string; truncated: boolean }>;
+  resolveComment(input: { itemId: string; commentId: string; resolved: boolean }): ActionResult;
+  /** Re-reads open tracked PRs with gh. */
+  refreshPrs(): Promise<void>;
+  sendToPrAgent(paseo: PaseoApi, input: { url: string; note: string }): Promise<ActionResult>;
+  forgetPr(url: string): ActionResult;
   markViewed(input: { itemId: string; path: string; viewed: boolean }): ActionResult;
   comment(input: { itemId: string; commentId: string | null; path: string; line: number | null; side: "new" | "old"; quote: string; text: string }): ActionResult;
   onChange(listener: () => void): () => void;
@@ -59,6 +71,13 @@ export function finalMessage(items: readonly unknown[]): string | null {
   const text = parts.join("").trim();
   if (!text) return null;
   return text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS - 1).trimEnd()}…` : text;
+}
+
+/** The PR list's title: the workspace name when it says more than the folder, else the agent title. */
+function headlineOf(item: Pick<InboxItem, "title" | "workspaceName" | "projectName">): string {
+  const ws = item.workspaceName.trim();
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  return ws && ws !== "Workspace" && !(item.projectName && same(ws, item.projectName)) ? ws : item.title;
 }
 
 export function createInbox(
@@ -125,6 +144,8 @@ export function createInbox(
     }
     const entry = registry.get(LOCAL, agentId);
     const existing = items().find((item) => item.agentId === agentId && item.state === "open");
+    // Sent back (or approved and then sent a CI failure): this is the next round of the same review.
+    const previous = existing ? undefined : items().find((item) => item.agentId === agentId && item.state !== "open" && item.reviewedTree);
     const item: InboxItem = existing ?? {
       id: agentId,
       agentId,
@@ -149,6 +170,9 @@ export function createInbox(
       diffTruncated: false,
       viewed: [],
       comments: [],
+      round: 1,
+      reviewedTree: null,
+      sinceReview: [],
       ready: true,
       blockers: [],
       state: "open",
@@ -167,6 +191,15 @@ export function createInbox(
     }
     item.summary = summary;
     apply(item, review);
+    if (previous?.reviewedTree) {
+      item.round = previous.round + 1;
+      item.reviewedTree = previous.reviewedTree;
+      item.comments = previous.comments;
+      const now = await deps.snapshot(cwd).catch(() => null);
+      item.sinceReview = now ? await changedBetween(now.root, previous.reviewedTree, now.tree).catch(() => []) : [];
+      const changedSince = new Set(item.sinceReview);
+      item.viewed = previous.viewed.filter((entry) => !changedSince.has(entry.path));
+    }
     log.info(FEATURE, `Ready for review: ${item.title}`, { agentId, files: item.files.length, commitsAhead: item.commitsAhead, uncommitted: item.uncommitted });
     changed();
   }
@@ -197,6 +230,11 @@ export function createInbox(
       store.state.inbox = kept;
       store.changed();
     }
+    const keptPrs = prs().filter((pr) => pr.endedAt === null || at - pr.endedAt < KEEP_RESOLVED_MS);
+    if (keptPrs.length !== prs().length) {
+      store.state.trackedPrs = keptPrs;
+      store.changed();
+    }
   }
 
   /** Waiting on a permission or a question: that is Needs you, not finished work. */
@@ -205,6 +243,75 @@ export function createInbox(
   }
 
   let seq = 0;
+  const prs = () => store.state.trackedPrs;
+  const readPrStatus = deps.readPr ?? readPr;
+  let refreshing: Promise<void> | null = null;
+
+  /** Remembers the worktree as you saw it, for the next round's "since your review". */
+  async function markReviewed(item: InboxItem): Promise<void> {
+    const shot = await deps.snapshot(item.cwd).catch(() => null);
+    if (shot) item.reviewedTree = shot.tree;
+  }
+
+  function track(item: InboxItem, url: string): void {
+    const existing = prs().find((pr) => pr.url === url);
+    if (existing) {
+      existing.endedAt = null;
+      existing.title = headlineOf(item);
+      return;
+    }
+    prs().push({
+      url,
+      number: prNumber(url),
+      agentId: item.agentId,
+      title: headlineOf(item),
+      projectName: item.projectName,
+      cwd: item.cwd,
+      openedAt: now(),
+      state: "open",
+      checks: "none",
+      failedChecks: [],
+      review: "none",
+      checkedAt: null,
+      error: null,
+      endedAt: null,
+    });
+  }
+
+  async function refreshPrs(): Promise<void> {
+    const open = prs().filter((pr) => pr.endedAt === null);
+    if (open.length === 0) return;
+    let any = false;
+    for (const pr of open) {
+      try {
+        const status = await readPrStatus(pr.url, pr.cwd);
+        const before = JSON.stringify([pr.state, pr.checks, pr.failedChecks, pr.review, pr.number, pr.error]);
+        Object.assign(pr, status, { checkedAt: now(), error: null });
+        if (status.number === null) pr.number = prNumber(pr.url);
+        if (status.state === "merged" || status.state === "closed") pr.endedAt = now();
+        if (JSON.stringify([pr.state, pr.checks, pr.failedChecks, pr.review, pr.number, pr.error]) !== before || pr.endedAt !== null) any = true;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (pr.error !== message) any = true;
+        pr.error = message;
+        pr.checkedAt = now();
+        log.warn(FEATURE, "Could not read a PR with gh", { url: pr.url, error: message });
+      }
+    }
+    if (any) changed();
+  }
+
+  function refreshPrsOnce(): Promise<void> {
+    refreshing ??= refreshPrs().finally(() => {
+      refreshing = null;
+    });
+    return refreshing;
+  }
+
+  const poll = setInterval(() => {
+    if (prs().some((pr) => pr.endedAt === null)) void refreshPrsOnce().catch((error: unknown) => log.error(FEATURE, "PR refresh failed", error));
+  }, PR_POLL_MS);
+  poll.unref?.();
 
   return {
     snapshot(hostLabel) {
@@ -220,13 +327,15 @@ export function createInbox(
           return { ...item, projectName, checks, failedChecks, ...readiness(checks) };
         });
       const resolved = items().filter((item) => item.state !== "open").sort((a, b) => (b.resolvedAt ?? 0) - (a.resolvedAt ?? 0));
-      return { generatedAt: now(), hostLabel, items: [...open, ...resolved] };
+      const tracked = [...prs()].sort((a, b) => b.openedAt - a.openedAt);
+      return { generatedAt: now(), hostLabel, items: [...open, ...resolved], prs: tracked };
     },
 
     /** The tab count: items ready to open a PR. Not ready ones are listed, but don't count. */
     openCount: () => items().filter((item) => item.state === "open" && !waiting(item) && readiness(latestChecks(item.agentId)).ready).length,
 
     async recheck() {
+      void refreshPrsOnce().catch((error: unknown) => log.error(FEATURE, "PR refresh failed", error));
       for (const item of items().filter((candidate) => candidate.state === "open")) {
         if (busy.has(item.id)) continue;
         const task = deps.taskForAgent(item.agentId);
@@ -249,12 +358,15 @@ export function createInbox(
         log.info(FEATURE, `Commit and open PR: ${item.title}`, { agentId: item.agentId, cwd: item.cwd, base: item.baseBranch });
         const result = await commitPushAndOpenPr({ cwd: item.cwd, title, body, baseBranch: item.baseBranch });
         if (result.ok) {
+          await markReviewed(item);
+          if (result.prUrl) track(item, result.prUrl);
           item.state = "pr_opened";
           item.prUrl = result.prUrl;
           item.resolvedAt = now();
           item.resolution = result.prUrl ? `PR opened: ${result.prUrl}` : result.message;
           log.info(FEATURE, `PR opened for ${item.title}`, { prUrl: result.prUrl });
           changed();
+          void refreshPrsOnce().catch(() => undefined);
         } else {
           log.warn(FEATURE, `Commit and open PR failed at ${result.step}`, result.message);
           // The worktree may have changed (a commit went through); show the new state.
@@ -275,6 +387,7 @@ export function createInbox(
       if (!item || item.state !== "open") return { ok: false, message: "That item is no longer in the inbox." };
       busy.add(itemId);
       try {
+        await markReviewed(item);
         await paseo.agents.ref(item.agentId).send(note);
         item.state = "sent_back";
         item.resolvedAt = now();
@@ -289,16 +402,53 @@ export function createInbox(
       }
     },
 
-    async fileDiff({ itemId, path }) {
+    async fileDiff({ itemId, path, since = false }) {
       const item = find(itemId);
       const file = item?.files.find((candidate) => candidate.path === path);
       if (!item || !file) return { ok: false, message: "That file is no longer in the review.", diff: "", truncated: false };
       try {
+        if (since) {
+          if (!item.reviewedTree) return { ok: false, message: "There is no earlier review to compare with.", diff: "", truncated: false };
+          const shot = await deps.snapshot(item.cwd);
+          if (!shot) return { ok: false, message: "Could not read the worktree.", diff: "", truncated: false };
+          const result = await readDiffBetween(shot.root, item.reviewedTree, shot.tree, path);
+          return { ok: true, message: "", ...result };
+        }
         const result = await readFileDiff(item.cwd, item.baseBranch, file);
         return { ok: true, message: "", ...result };
       } catch (error) {
         return { ok: false, message: `Could not read the diff: ${error instanceof Error ? error.message : String(error)}`, diff: "", truncated: false };
       }
+    },
+
+    resolveComment({ itemId, commentId, resolved }) {
+      const item = find(itemId);
+      const comment = item?.comments.find((entry) => entry.id === commentId);
+      if (!item || item.state !== "open" || !comment) return { ok: false, message: "That comment is gone." };
+      comment.resolved = resolved;
+      changed();
+      return { ok: true, message: resolved ? "Marked addressed." : "Open again." };
+    },
+
+    refreshPrs: refreshPrsOnce,
+
+    async sendToPrAgent(paseo, { url, note }) {
+      const pr = prs().find((candidate) => candidate.url === url);
+      if (!pr) return { ok: false, message: "That PR is no longer followed." };
+      try {
+        await paseo.agents.ref(pr.agentId).send(note);
+        log.info(FEATURE, `Sent a PR note to the agent`, { url, agentId: pr.agentId });
+        return { ok: true, message: `Sent to the agent behind #${pr.number ?? "PR"}.` };
+      } catch (error) {
+        return { ok: false, message: `Could not send: ${error instanceof Error ? error.message : String(error)}` };
+      }
+    },
+
+    forgetPr(url) {
+      const before = prs().length;
+      store.state.trackedPrs = prs().filter((pr) => pr.url !== url);
+      if (prs().length !== before) changed();
+      return { ok: true, message: "No longer followed." };
     },
 
     markViewed({ itemId, path, viewed }) {
@@ -323,7 +473,7 @@ export function createInbox(
       if (!item.files.some((file) => file.path === path)) return { ok: false, message: "That file is no longer in the review." };
       const existing = commentId ? item.comments.find((entry) => entry.id === commentId) : undefined;
       if (existing) existing.text = text;
-      else item.comments.push({ id: `c${now().toString(36)}${(seq++).toString(36)}`, path, line, side, quote, text, at: now() });
+      else item.comments.push({ id: `c${now().toString(36)}${(seq++).toString(36)}`, path, line, side, quote, text, at: now(), round: item.round, resolved: false });
       changed();
       return { ok: true, message: "Comment saved." };
     },
@@ -334,6 +484,7 @@ export function createInbox(
     },
 
     stop() {
+      clearInterval(poll);
       for (const remove of removers) remove();
     },
   };

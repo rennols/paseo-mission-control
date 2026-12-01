@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { fixNote, nextUnviewed, parseDiff, rowAnchor } from "../client/review-model";
 import type { ReviewComment } from "../shared/queue";
-import { changesPrompt, fileSig, readiness, viewedPaths } from "../shared/review";
+import { changesPrompt, ciFailureNote, fileSig, readiness, viewedPaths } from "../shared/review";
+import { parsePrView, prNumber } from "../server/inbox/pr-track";
 
 const file = (path: string, added = 1, removed = 0) => ({ path, added, removed, untracked: false, deleted: false });
 
@@ -71,7 +72,7 @@ describe("diff parsing", () => {
 });
 
 describe("request changes prompt", () => {
-  const comment = (path: string, line: number | null, text: string, side: "new" | "old" = "new", quote = ""): ReviewComment => ({ id: `${path}${line}`, path, line, side, quote, text, at: 0 });
+  const comment = (path: string, line: number | null, text: string, side: "new" | "old" = "new", quote = ""): ReviewComment => ({ id: `${path}${line}`, path, line, side, quote, text, at: 0, round: 1, resolved: false });
   it("lists comments in file order with file:line and the quoted line, then the note", () => {
     const prompt = changesPrompt(
       [comment("b.ts", 4, "Rename this."), comment("a.ts", 20, "Use the existing var.", "new", "  TF_VAR_bucket: x"), comment("a.ts", 3, "Keep this.", "old")],
@@ -88,6 +89,14 @@ describe("request changes prompt", () => {
       ].join("\n"),
     );
   });
+  it("adds earlier rounds' comments you have not marked addressed", () => {
+    const old = { ...comment("a.ts", 2, "Old ask."), round: 1 };
+    const done = { ...comment("a.ts", 5, "Done ask."), round: 1, resolved: true };
+    const fresh = { ...comment("b.ts", 1, "New ask."), round: 2 };
+    expect(changesPrompt([old, done, fresh], "", [file("a.ts"), file("b.ts")], 2)).toBe(
+      ["I reviewed your changes. Please address these comments:", "1. b.ts:1\n   New ask.", "\nStill open from my last review:", "1. a.ts:2\n   Old ask."].join("\n"),
+    );
+  });
   it("is just the note when there are no comments", () => {
     expect(changesPrompt([], "  Fix the dates.  ")).toBe("Fix the dates.");
   });
@@ -97,5 +106,22 @@ describe("one-click fixes", () => {
   it("prefills the failures, or a request to test", () => {
     expect(fixNote({ blockers: [{ kind: "check_failed", text: "npm test · dates" }] })).toContain("- npm test · dates");
     expect(fixNote({ blockers: [{ kind: "no_checks", text: "No checks run" }] })).toMatch(/^You didn't run any checks/);
+  });
+});
+
+describe("PR tracking", () => {
+  it("reads state, review and combined checks from gh pr view", () => {
+    const view = (rollup: unknown[], extra: Record<string, unknown> = {}) => JSON.stringify({ number: 212, state: "OPEN", reviewDecision: "", statusCheckRollup: rollup, ...extra });
+    expect(parsePrView(view([]))).toEqual({ number: 212, state: "open", checks: "none", failedChecks: [], review: "none" });
+    expect(parsePrView(view([{ __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: "" }])).checks).toBe("pending");
+    expect(parsePrView(view([{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }, { __typename: "StatusContext", context: "ci/lint", state: "SUCCESS" }])).checks).toBe("passing");
+    const failing = parsePrView(view([{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE" }, { __typename: "StatusContext", context: "ci/lint", state: "PENDING" }], { reviewDecision: "CHANGES_REQUESTED" }));
+    expect(failing).toMatchObject({ checks: "failing", failedChecks: ["test"], review: "changes_requested" });
+    expect(parsePrView(view([], { state: "MERGED", reviewDecision: "APPROVED" }))).toMatchObject({ state: "merged", review: "approved" });
+  });
+  it("finds the number in a PR link and prefills a CI failure note", () => {
+    expect(prNumber("https://github.com/a/b/pull/57")).toBe(57);
+    expect(prNumber("https://example.com")).toBeNull();
+    expect(ciFailureNote({ url: "https://github.com/a/b/pull/57", failedChecks: ["test", "lint"] })).toContain("- test\n- lint");
   });
 });
