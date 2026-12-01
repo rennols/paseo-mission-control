@@ -18,7 +18,7 @@ import { Button, FONT, LineIcon, MONO, tint } from "./parts";
 import { Avatar, Caps, SvgBox } from "./queue-board";
 import { Age, CheckGlyph, Chip, Delta, PrPanel, ProjectTag, reviewPalette } from "./review-parts";
 import { ReviewScreen } from "./review-screen";
-import { branchDiagramSvg, branchGlyphSvg, checkSvg, type ReviewPalette } from "./review-art";
+import { branchDiagramSvg, branchGlyphSvg, type ReviewPalette } from "./review-art";
 import {
   CHECK_LABEL,
   fixNote,
@@ -26,12 +26,10 @@ import {
   checkState,
   fileRows,
   headline,
-  type CheckState,
   type FileRow,
 } from "./review-model";
 import { plainSummary } from "./ui-format";
 
-const STATES: CheckState[] = ["fail", "pass", "none"];
 
 // ---------------------------------------------------------------------------------------------
 // Small pieces
@@ -60,41 +58,6 @@ function SizeBar({ theme, added, removed, max, numbers = true }: { theme: Plugin
         </View>
       </View>
       {numbers ? <Delta theme={theme} added={added} removed={removed} /> : null}
-    </View>
-  );
-}
-
-function Legend({ theme, palette }: { theme: PluginTheme; palette: ReviewPalette }) {
-  const text = { color: theme.colors.foregroundMuted, fontSize: FONT.meta };
-  const commit = branchGlyphSvg(palette, 1, false);
-  const dirty = branchGlyphSvg(palette, 0, true);
-  return (
-    <View style={{ gap: 5 }} accessibilityLabel="What the shapes mean">
-      {STATES.map((state) => (
-        <View key={state} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <CheckGlyph theme={theme} palette={palette} state={state} size={14} />
-          <Text style={text}>{CHECK_LABEL[state]}</Text>
-        </View>
-      ))}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <LineIcon name="hourglass" size={13} color={theme.colors.statusWarning} />
-        <Text style={[text, { color: theme.colors.statusWarning, fontWeight: "600" }]}>Waiting over a day</Text>
-      </View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <SvgBox svg={commit.svg} width={commit.width} height={commit.height} color={theme.colors.foreground} />
-        <Text style={text}>Committed</Text>
-      </View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <SvgBox svg={dirty.svg} width={dirty.width} height={dirty.height} color={theme.colors.foreground} />
-        <Text style={text}>Uncommitted</Text>
-      </View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <View style={{ width: 26, height: 8, borderRadius: 4, overflow: "hidden", flexDirection: "row" }}>
-          <View style={{ width: 18, backgroundColor: theme.colors.statusSuccess }} />
-          <View style={{ flex: 1, backgroundColor: theme.colors.statusDanger }} />
-        </View>
-        <Text style={text}>Lines added / removed</Text>
-      </View>
     </View>
   );
 }
@@ -702,9 +665,6 @@ export function ReviewBoard({
     return (
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 8 }}>
         <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} selectedId={null} onSelect={select} onFix={fix} compact />
-        <View style={{ paddingTop: 12 }}>
-          <Legend theme={theme} palette={palette} />
-        </View>
       </ScrollView>
     );
   }
@@ -719,9 +679,6 @@ export function ReviewBoard({
     <View style={{ flex: 1, flexDirection: "row" }}>
       <ScrollView style={{ width: 600, flexGrow: 0, borderRightWidth: 1, borderRightColor: theme.colors.border }} contentContainerStyle={{ padding: 20, gap: 4 }}>
         <ListPane theme={theme} palette={palette} snapshot={snapshot} open={open} selectedId={null} onSelect={select} onFix={fix} compact={false} />
-        <View style={{ paddingTop: 24 }}>
-          <Legend theme={theme} palette={palette} />
-        </View>
       </ScrollView>
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 24 }}>
         <LineIcon name="eye" size={34} color={theme.colors.foregroundMuted} />
