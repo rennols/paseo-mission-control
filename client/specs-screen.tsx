@@ -304,27 +304,27 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
             </View>
             {groups.map((group) => {
               const groupKey = `${entry.id}:${group.scope ?? ""}`;
-              const open = group.specs.filter((spec) => !isClosed(spec.status));
-              const closed = group.specs.filter((spec) => isClosed(spec.status));
-              const showClosed = expanded.has(groupKey) || filter === "done" || filter === "superseded" || query.trim() !== "";
+              // Specs stay in number order. Only a module that is all finished folds away.
+              const allClosed = group.scope !== null && group.specs.every((spec) => isClosed(spec.status));
+              const searching = filter === "done" || filter === "superseded" || query.trim() !== "";
+              const show = !allClosed || searching || expanded.has(groupKey);
               return (
                 <View key={groupKey}>
                   {group.scope !== null ? <ScopeHeader theme={theme} scope={group.scope} specs={group.specs} pad={pad} /> : null}
-                  {open.map((spec) => (
-                    <Row key={spec.key} theme={theme} spec={spec} byKey={byKey} pad={pad} selected={selected === spec.key} onPress={() => setSelected(spec.key)} />
-                  ))}
-                  {showClosed
-                    ? closed.map((spec) => <Row key={spec.key} theme={theme} spec={spec} byKey={byKey} pad={pad} selected={selected === spec.key} onPress={() => setSelected(spec.key)} />)
+                  {show
+                    ? group.specs.map((spec) => (
+                        <Row key={spec.key} theme={theme} spec={spec} byKey={byKey} pad={pad} selected={selected === spec.key} onPress={() => setSelected(spec.key)} />
+                      ))
                     : null}
-                  {closed.length > 0 && !(filter === "done" || filter === "superseded" || query.trim() !== "") ? (
+                  {allClosed && !searching ? (
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityState={{ expanded: showClosed }}
+                      accessibilityState={{ expanded: show }}
                       onPress={() => setExpanded((prev) => { const next = new Set(prev); if (next.has(groupKey)) next.delete(groupKey); else next.add(groupKey); return next; })}
                       style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: pad, height: 30 }}
                     >
                       <SpecGlyph theme={theme} status="done" size={13} />
-                      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{showClosed ? "Hide finished" : `${closed.length} finished`}</Text>
+                      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{show ? "Hide finished" : `${group.specs.length} finished`}</Text>
                     </Pressable>
                   ) : null}
                 </View>

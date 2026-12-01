@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { QueueTask } from "../shared/queue";
 import { nextTask, pruneHistory, KEEP_HISTORY_MS } from "../server/queue/model";
 import {
+  sortSpecFiles,
   OUTCOME_GRACE_MS,
   baseRefFor,
   describeNext,
@@ -103,6 +104,7 @@ describe("reading a spec folder", () => {
     expect(stepLabel("03-billing.md")).toBe("03");
     expect(stepLabel("billing.md")).toBe("billing");
     expect(stepLabel("SPEC-1102-feature-flags.md")).toBe("1102");
+    expect(sortSpecFiles([{ file: "SPEC-1102-b.md" }, { file: "SPEC_1301_c.md" }, { file: "SPEC-1101-a.md" }]).map((f) => f.file)).toEqual(["SPEC-1101-a.md", "SPEC-1102-b.md", "SPEC_1301_c.md"]);
     expect(specTitle("SPEC-1102-feature-flags.md", "")).toBe("feature flags");
     expect(specTitle("03-add-billing.md", "")).toBe("add billing");
     expect(specTitle("03.md", "Intro\n## Billing page\n")).toBe("Billing page");

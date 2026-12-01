@@ -208,7 +208,7 @@ folder, one row per `.md` file (README.md skipped, at most 200, 64 KB each read)
   `obsolete` and a few others are read as those). No status means ready. `superseded_by: SPEC-1203`
   links the replacement. While a task queued from a draft or ready spec runs, the spec shows as
   Implementing (Review once it is in review or a PR, Done once merged) with that stage; the file is
-  not touched for that. Done and superseded specs fold under "N finished" in each group.
+  not touched for that. Specs stay in number order; a module whose specs are all finished folds under "N finished".
 - **Names**: `NN-slug.md`, or `SPEC-AANN-slug.md` where AA is the module and NN the number in it
   (`SPEC-1102-feature-flags.md`: module 11, spec 02). Prefixed folders group rows by module with a
   progress bar.
@@ -234,7 +234,7 @@ Test on a real daemon: register a project with `paseo project create <path>`, pu
 Queue a plan (Queue tab) queues a folder of spec files as tasks with dependencies, for example
 `specs/01-*.md` to `specs/10-*.md`.
 
-- **Import.** Each `.md` file in the folder is one step, in natural file name order (`README.md` is
+- **Import.** Each `.md` file in the folder is one step, ordered by spec number, else by file name (`README.md` is
   skipped, at most 50). The step label is the leading number (`03`), else the file name. The title
   comes from front matter `title:`, else the first heading. The preview reads the folder and queues
   nothing.

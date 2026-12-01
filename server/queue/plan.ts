@@ -119,9 +119,15 @@ export function specTitle(file: string, head: string): string {
   return stem(file).replace(/^(?:[A-Za-z]+[-_ ]?)?\d+[-_. ]*/, "").replace(/[-_]+/g, " ").trim() || stem(file);
 }
 
-/** Natural order, so `2-x.md` comes before `10-x.md`. */
+/** By number when both files have one (`2-x.md` before `10-x.md`, `SPEC_1101` before `SPEC-1102`), else natural order. */
 export function sortSpecFiles<T extends { file: string }>(files: readonly T[]): T[] {
-  return [...files].sort((a, b) => a.file.localeCompare(b.file, "en", { numeric: true, sensitivity: "base" }));
+  const num = (file: string) => NUMBERED.exec(stem(file))?.[1];
+  return [...files].sort((a, b) => {
+    const x = num(a.file);
+    const y = num(b.file);
+    if (x !== undefined && y !== undefined && Number(x) !== Number(y)) return Number(x) - Number(y);
+    return a.file.localeCompare(b.file, "en", { numeric: true, sensitivity: "base" });
+  });
 }
 
 /**
