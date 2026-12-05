@@ -48,7 +48,7 @@ paseo plugin reload mission-control  # after each change
 paseo plugin logs mission-control
 ```
 
-Built against Paseo 0.18.2 and still runs on 0.17.4 (`requirements.paseo` is `>=0.17.4 <0.19.0`). It uses no API that is new in 0.18, so 0.17 hosts keep working. Check each new Paseo minor release before widening the range.
+Built against Paseo 0.19.1 and still runs on 0.17.4 (`requirements.paseo` is `>=0.17.4 <0.20.0`). It uses no API that is new in 0.19. The Specs tab chat asks Paseo to queue a message behind a running turn (`activeTurnBehavior: "queue"`), which needs Paseo 0.18.2; this was not checked on 0.17 hosts. Check each new Paseo minor release before widening the range.
 
 ## Chat features
 

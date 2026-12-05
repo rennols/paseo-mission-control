@@ -4,6 +4,6 @@
   "description": "Supervise many coding agents across hosts: a live agent tree, a Needs you list, a stuck-agent watchdog, a task queue, a review inbox, turn summaries, test and edit cards, quick replies and saved prompts.",
   "media": [],
   "requirements": {
-    "paseo": ">=0.17.4 <0.19.0"
+    "paseo": ">=0.17.4 <0.20.0"
   }
 }

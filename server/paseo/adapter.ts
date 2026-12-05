@@ -3,7 +3,7 @@
  * settings, RPC handlers and SDK calls. When Paseo's experimental plugin API changes, this is the
  * file that changes.
  *
- * Built and checked against @getpaseo/plugin 0.18.2, and still runs on 0.17.4. See paseo-plugin.json
+ * Built and checked against @getpaseo/plugin 0.19.1, and still runs on 0.17.4. See paseo-plugin.json
  * for the supported range.
  *
  * Rules enforced here, so features don't have to remember them:
@@ -38,7 +38,7 @@ export type {
 export type { PaseoApi };
 
 /**
- * Every hook Paseo 0.18 offers, in lifecycle order. `terminal.create.before` and
+ * Every hook Paseo 0.18 and 0.19 offer, in lifecycle order (unchanged in 0.19). `terminal.create.before` and
  * `command.run.before` are new in 0.18 (0.17.5 in the source); Mission Control registers neither.
  */
 export const HOOK_NAMES = [
