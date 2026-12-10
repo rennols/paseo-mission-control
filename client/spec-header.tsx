@@ -1,15 +1,14 @@
 /**
- * The spec page's head: the stage line (Draft to Done), the one "to settle" ribbon, and the slim
- * part tabs. Shapes carry the meaning, never colour alone: a diamond is a choice for the owner, a
+ * The spec page's head: the stage line (Draft to Done), the "N to settle" button with its folded
+ * list, and the slim part tabs with a shape and a count where something is left. Shapes carry the meaning, never colour alone: a diamond is a choice for the owner, a
  * triangle is something to fix, a filled ring is where the spec is now.
  */
 import type { PluginTheme } from "@getpaseo/plugin";
-import { ScrollView } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { SPEC_STATUS_LABEL, type SpecStatus } from "../shared/specs";
 import { FONT, LineIcon, MONO, tint } from "./parts";
-import type { Part, PartTab, SettleItem } from "./spec-linked-model";
+import type { Part, PartTab, SettleGroup } from "./spec-linked-model";
 
 type IconName = Parameters<typeof LineIcon>[0]["name"];
 type Hover = { pressed: boolean; hovered?: boolean };
@@ -90,66 +89,102 @@ export function StageLine({ theme, status, compact, onPress }: { theme: PluginTh
   );
 }
 
-/** The one place that lists what's left. Each chip jumps to where it's fixed. */
-export function SettleRibbon({ theme, items, compact, onJump, action }: { theme: PluginTheme; items: SettleItem[]; compact: boolean; onJump: (item: SettleItem) => void; action: ReactNode }) {
+/** The header's "N to settle" button: amber, a shape for what kind, the count. Opens the list. */
+export function SettleButton({ theme, count, decide, open, wide = false, onPress }: { theme: PluginTheme; count: number; decide: boolean; open: boolean; wide?: boolean; onPress: () => void }) {
   const c = theme.colors;
-  if (items.length === 0) return null;
-  const decide = items.some((item) => item.kind === "decide");
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, paddingVertical: 8, paddingLeft: 12, paddingRight: 8, borderRadius: 11, backgroundColor: tint(c.statusWarning, 0.1) }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 7, marginRight: 2 }}>
-        <SettleMark theme={theme} kind={decide ? "decide" : "warn"} size={13} />
-        <Text style={{ color: c.foreground, fontSize: FONT.body, fontWeight: "700" }}>{items.length} to settle</Text>
-      </View>
-      {items.map((item, index) => (
-        <Pressable
-          key={`${item.ref ?? ""}${item.label}${index}`}
-          accessibilityRole="link"
-          accessibilityLabel={`${item.ref ? `${item.ref} ` : ""}${item.label}`}
-          onPress={() => onJump(item)}
-          style={({ hovered }: Hover) => ({ flexDirection: "row", alignItems: "center", gap: 6, height: 28, paddingHorizontal: 10, borderRadius: 14, borderWidth: 1, borderColor: hovered ? c.foregroundMuted : c.border, backgroundColor: c.surface0 })}
-        >
-          <SettleMark theme={theme} kind={item.kind} size={11} />
-          {item.ref ? <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{item.ref}</Text> : null}
-          {!compact || !item.ref ? <Text style={{ color: c.foreground, fontSize: FONT.meta }}>{item.label}</Text> : null}
-        </Pressable>
-      ))}
-      {action ? <View style={{ marginLeft: "auto" }}>{action}</View> : null}
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      accessibilityLabel={`${count} to settle. Show the list`}
+      onPress={onPress}
+      style={({ hovered }: Hover) => ({ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, height: wide ? 40 : 34, paddingHorizontal: 12, borderRadius: 9, borderWidth: 1, borderColor: open ? c.statusWarning : "transparent", backgroundColor: tint(c.statusWarning, hovered ? 0.16 : 0.11), flexGrow: wide ? 1 : 0 })}
+    >
+      <SettleMark theme={theme} kind={decide ? "decide" : "warn"} size={12} />
+      <Text style={{ color: c.foreground, fontSize: FONT.body + 0.5, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{count} to settle</Text>
+      <LineIcon name={open ? "chevron-up" : "chevron-down"} size={12} color={c.foregroundMuted} />
+    </Pressable>
+  );
+}
+
+const PART_WORD: Record<Part, string> = { doc: "Spec", stories: "Stories", acceptance: "Acceptance", contract: "Contract", design: "Design", gaps: "Gaps", changelog: "Changelog" };
+
+/** The folded list: one line per kind of problem with its ids, and where it's fixed. */
+export function SettleList({ theme, groups, onJump, action }: { theme: PluginTheme; groups: SettleGroup[]; onJump: (group: SettleGroup) => void; action: ReactNode }) {
+  const c = theme.colors;
+  return (
+    <View style={{ gap: 2 }}>
+      {groups.map((group, index) => {
+        const where = "part" in group.to ? PART_WORD[group.to.part] : group.to.mode === "questions" ? "Questions" : group.to.mode === "review" ? "Review" : "Changes";
+        return (
+          <Pressable
+            key={`${group.label}${index}`}
+            accessibilityRole="link"
+            accessibilityLabel={`${group.label}${group.refs.length ? `: ${group.refs.join(", ")}` : ""}. Open ${where}`}
+            onPress={() => onJump(group)}
+            style={({ hovered }: Hover) => ({ flexDirection: "row", alignItems: "flex-start", gap: 10, paddingVertical: 9, paddingHorizontal: 10, borderRadius: 8, backgroundColor: hovered ? tint(c.foreground, 0.05) : "transparent" })}
+          >
+            <View style={{ paddingTop: 2 }}>
+              <SettleMark theme={theme} kind={group.kind} size={12} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
+              <Text style={{ color: c.foreground, fontSize: FONT.body + 0.5, fontWeight: "600" }}>{group.label}</Text>
+              {group.refs.length > 0 ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                  {group.refs.map((ref) => (
+                    <View key={ref} style={{ height: 22, paddingHorizontal: 7, borderRadius: 6, justifyContent: "center", backgroundColor: c.surface2 }}>
+                      <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{ref}</Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingTop: 2 }}>
+              <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{where}</Text>
+              <LineIcon name="chevron-right" size={12} color={c.foregroundMuted} />
+            </View>
+          </Pressable>
+        );
+      })}
+      {action ? <View style={{ borderTopWidth: 1, borderTopColor: c.border, marginTop: 4, paddingTop: 8, paddingHorizontal: 4, paddingBottom: 2 }}>{action}</View> : null}
     </View>
   );
 }
 
-/** Spec, then the six parts as slim tabs. On a narrow pane only the open tab keeps its word. */
-export function PartTabs({ theme, tabs, part, onPart, iconsOnly, compact }: { theme: PluginTheme; tabs: PartTab[]; part: Part; onPart: (part: Part) => void; iconsOnly: boolean; compact: boolean }) {
+/**
+ * Spec, then the six parts as slim tabs. On a narrow pane only the open tab keeps its word; on a
+ * phone all seven are icons spread across the width, so none scroll away. `right` sits at the far
+ * end of the row on a desk (the spec's linked files).
+ */
+export function PartTabs({ theme, tabs, part, onPart, iconsOnly, compact, right = null }: { theme: PluginTheme; tabs: PartTab[]; part: Part; onPart: (part: Part) => void; iconsOnly: boolean; compact: boolean; right?: ReactNode }) {
   const c = theme.colors;
-  const row = (
-    <View accessibilityRole="tablist" style={{ flexDirection: "row", gap: 2, borderBottomWidth: 1, borderBottomColor: c.border }}>
+  return (
+    <View accessibilityRole="tablist" style={{ flexDirection: "row", alignItems: "flex-end", gap: 2, justifyContent: compact ? "space-between" : "flex-start", borderBottomWidth: 1, borderBottomColor: c.border }}>
       {tabs.map((tab) => {
         const on = tab.key === part;
-        const word = !iconsOnly || on;
+        const word = compact ? false : !iconsOnly || on;
         return (
           <Pressable
             key={tab.key}
             accessibilityRole="tab"
             accessibilityState={{ selected: on }}
-            accessibilityLabel={`${tab.label}${tab.count ? `, ${tab.count}` : ""}${tab.mark === "decide" ? ", to decide" : tab.mark === "warn" ? ", to fix" : ""}`}
+            accessibilityLabel={`${tab.label}${tab.count ? `, ${tab.count}` : ""}${tab.mark === "decide" ? `, ${tab.issues} to decide` : tab.mark === "warn" ? `, ${tab.issues} to fix` : ""}`}
             onPress={() => onPart(tab.key)}
-            style={({ hovered }: Hover) => ({ flexDirection: "row", alignItems: "center", gap: 7, height: 40, paddingHorizontal: word ? 11 : 9, marginBottom: -1, borderBottomWidth: 2, borderBottomColor: on ? c.foreground : "transparent", backgroundColor: hovered && !on ? tint(c.foreground, 0.03) : "transparent" })}
+            style={({ hovered }: Hover) => ({ flexDirection: "row", alignItems: "center", gap: 7, height: compact ? 44 : 40, paddingHorizontal: word ? 11 : compact ? 8 : 9, marginBottom: -1, borderBottomWidth: 2, borderBottomColor: on ? c.foreground : "transparent", backgroundColor: hovered && !on ? tint(c.foreground, 0.03) : "transparent" })}
           >
-            <LineIcon name={PART_ICON[tab.key]} size={14} color={on ? c.foreground : c.foregroundMuted} />
+            <LineIcon name={PART_ICON[tab.key]} size={compact ? 17 : 14} color={on ? c.foreground : c.foregroundMuted} />
             {word ? <Text style={{ color: on ? c.foreground : c.foregroundMuted, fontSize: FONT.body + 0.5, fontWeight: on ? "700" : "500" }}>{tab.label}</Text> : null}
             {word && tab.count ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{tab.count}</Text> : null}
-            {tab.mark ? <SettleMark theme={theme} kind={tab.mark} size={10} /> : null}
+            {tab.mark ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, height: 18, paddingHorizontal: word ? 6 : 0, borderRadius: 9, backgroundColor: word ? tint(c.statusWarning, 0.12) : "transparent" }}>
+                <SettleMark theme={theme} kind={tab.mark} size={9} />
+                {word ? <Text style={{ color: c.statusWarning, fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{tab.issues}</Text> : null}
+              </View>
+            ) : null}
           </Pressable>
         );
       })}
+      {right && !compact ? <View style={{ marginLeft: "auto", alignSelf: "center", flexShrink: 1 }}>{right}</View> : null}
     </View>
-  );
-  return compact ? (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }}>
-      {row}
-    </ScrollView>
-  ) : (
-    row
   );
 }

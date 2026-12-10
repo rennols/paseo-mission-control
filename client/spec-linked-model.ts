@@ -115,7 +115,7 @@ export function settleItems(spec: SettleSpec, linked: SpecLinked | null): Settle
   }
   const rows = traceRows(spec, linked);
   for (const row of rows.filter((entry) => entry.accept.length === 0)) out.push({ kind: "warn", ref: row.id, label: "has no acceptance", to: { part: "stories" } });
-  for (const at of orphanAccept(spec)) out.push({ kind: "warn", ref: spec.acceptIds[at] || `Line ${at + 1}`, label: "serves no story", to: { part: "stories" } });
+  for (const at of orphanAccept(spec)) out.push({ kind: "warn", ref: spec.acceptIds[at] || `Line ${at + 1}`, label: "serves no story", to: { part: "acceptance" } });
   if (spec.surfaces.length > 0) {
     const drawn = drawnSurfaces(spec, linked?.design ?? []);
     for (const surface of spec.surfaces.filter((entry) => !drawn.has(entry.id.toUpperCase()))) out.push({ kind: "warn", ref: surface.id, label: "not drawn", to: { part: "design" } });
@@ -130,29 +130,66 @@ export interface PartTab {
   count: string;
   /** A shape after the count when the part has something to settle. */
   mark: "decide" | "warn" | null;
+  /** How many things to settle the mark stands for; 0 with no mark. */
+  issues: number;
 }
 
 /** Spec, then the six parts, each with a count and at most one mark. */
 export function partTabs(spec: SettleSpec, linked: SpecLinked | null): PartTab[] {
   const items = settleItems(spec, linked);
+  const mine = (part: Part) => items.filter((item) => "part" in item.to && item.to.part === part);
   const mark = (part: Part): PartTab["mark"] => {
-    const mine = items.filter((item) => "part" in item.to && item.to.part === part);
-    if (mine.some((item) => item.kind === "decide")) return "decide";
-    return mine.length > 0 ? "warn" : null;
+    if (mine(part).some((item) => item.kind === "decide")) return "decide";
+    return mine(part).length > 0 ? "warn" : null;
   };
   const drawn = drawnSurfaces(spec, linked?.design ?? []);
   const gaps = linked?.gaps ?? [];
   const n = (value: number) => (value > 0 ? String(value) : "");
   const orphans = orphanAccept(spec).length;
+  const storyGaps = traceRows(spec, linked).filter((row) => row.accept.length === 0).length;
+  const tab = (key: Part, label: string, count: string, issues = mine(key).length, shape = mark(key)): PartTab => ({ key, label, count, mark: issues > 0 ? shape : null, issues });
   return [
-    { key: "doc", label: "Spec", count: "", mark: null },
-    { key: "stories", label: "Stories", count: n(spec.stories.length), mark: traceRows(spec, linked).some((row) => row.accept.length === 0) ? "warn" : null },
-    { key: "acceptance", label: "Acceptance", count: n(spec.acceptance.length), mark: orphans > 0 ? "warn" : null },
-    { key: "contract", label: "Contract", count: n(linked?.contract?.ops.length ?? 0), mark: mark("contract") },
-    { key: "design", label: "Design", count: spec.surfaces.length > 0 ? `${spec.surfaces.filter((surface) => drawn.has(surface.id.toUpperCase())).length}/${spec.surfaces.length}` : n(spec.meta.design.length), mark: mark("design") },
-    { key: "gaps", label: "Gaps", count: n(gaps.length), mark: mark("gaps") },
-    { key: "changelog", label: "Changelog", count: n(linked?.changelog.length ?? 0), mark: null },
+    tab("doc", "Spec", "", 0),
+    tab("stories", "Stories", n(spec.stories.length), storyGaps, "warn"),
+    tab("acceptance", "Acceptance", n(spec.acceptance.length), orphans, "warn"),
+    tab("contract", "Contract", n(linked?.contract?.ops.length ?? 0)),
+    tab("design", "Design", spec.surfaces.length > 0 ? `${spec.surfaces.filter((surface) => drawn.has(surface.id.toUpperCase())).length}/${spec.surfaces.length}` : n(spec.meta.design.length)),
+    tab("gaps", "Gaps", n(gaps.length)),
+    tab("changelog", "Changelog", n(linked?.changelog.length ?? 0), 0),
   ];
+}
+
+/** Settle items that say the same thing about several ids, folded into one line. */
+export interface SettleGroup {
+  kind: "decide" | "warn";
+  /** Sentence case, such as "Has no acceptance". */
+  label: string;
+  refs: string[];
+  to: Jump;
+}
+
+const jumpKey = (to: Jump) => ("part" in to ? `part:${to.part}` : `mode:${to.mode}`);
+
+/** "US-01 has no acceptance" ×4 → one "Has no acceptance: US-01 US-02 US-03 US-04". Order kept. */
+export function settleGroups(items: readonly SettleItem[]): SettleGroup[] {
+  const out: SettleGroup[] = [];
+  const byKey = new Map<string, SettleGroup>();
+  for (const item of items) {
+    const label = item.label.charAt(0).toUpperCase() + item.label.slice(1);
+    if (!item.ref) {
+      out.push({ kind: item.kind, label, refs: [], to: item.to });
+      continue;
+    }
+    const key = `${item.kind}|${item.label}|${jumpKey(item.to)}`;
+    const group = byKey.get(key);
+    if (group) group.refs.push(item.ref);
+    else {
+      const fresh: SettleGroup = { kind: item.kind, label, refs: [item.ref], to: item.to };
+      byKey.set(key, fresh);
+      out.push(fresh);
+    }
+  }
+  return out;
 }
 
 export interface NextStep {
