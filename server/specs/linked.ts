@@ -20,6 +20,7 @@ import {
   addChange,
   approvedOn,
   designSources,
+  inlineMockup,
   designKind,
   forSpec,
   formatChange,
@@ -86,6 +87,57 @@ async function firstIn(projectPath: string, tries: readonly string[]): Promise<{
     if (where && !fallback) fallback = { relative, exists: false };
   }
   return fallback;
+}
+
+const MAX_ASSET = 2 * 1024 * 1024;
+const MAX_ASSETS_TOTAL = 12 * 1024 * 1024;
+const ASSET_MIME: Record<string, string> = {
+  css: "text/css",
+  js: "text/javascript",
+  mjs: "text/javascript",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  svg: "image/svg+xml",
+  ico: "image/x-icon",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  ttf: "font/ttf",
+  otf: "font/otf",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mp3: "audio/mpeg",
+};
+
+/**
+ * Reads the files a mockup links to, for inlining: only inside the project (the resolver refuses
+ * `..` and symlinks out), only the kinds above, 2 MB each and 12 MB in all. Never writes.
+ */
+function assetLoader(projectPath: string) {
+  let spent = 0;
+  const seen = new Map<string, Promise<string | null>>();
+  return (relative: string, as: "text" | "data"): Promise<string | null> => {
+    const key = `${as}:${relative}`;
+    const known = seen.get(key);
+    if (known) return known;
+    const job = (async () => {
+      const ext = (relative.split(".").pop() ?? "").toLowerCase();
+      const mime = ASSET_MIME[ext];
+      if (!mime) return null;
+      const where = await resolveIn(projectPath, relative).catch(() => null);
+      if (!where?.exists) return null;
+      const info = await stat(where.file).catch(() => null);
+      if (!info?.isFile() || info.size > MAX_ASSET || spent + info.size > MAX_ASSETS_TOTAL) return null;
+      spent += info.size;
+      const bytes = await readFile(where.file);
+      return as === "text" ? bytes.toString("utf8") : `data:${mime};base64,${bytes.toString("base64")}`;
+    })().catch(() => null);
+    seen.set(key, job);
+    return job;
+  };
 }
 
 async function readSmall(file: string, max = MAX_TEXT): Promise<{ text: string; editedAt: number } | null> {
@@ -240,7 +292,11 @@ export function createLinked(deps: { specs: SpecsService; log: PluginLogger }): 
         const info = await stat(where.file);
         if (!info.isFile() || info.size > MAX_DESIGN) return { ok: false, message: "The design file is over 4 MB; open it in your editor.", dataUrl: null, html: null };
         const kind = designKind(relative);
-        if (kind === "html") return { ok: true, message: "", dataUrl: null, html: await readFile(where.file, "utf8") };
+        if (kind === "html") {
+          const project = found.projectPath;
+          const html = await inlineMockup(await readFile(where.file, "utf8"), relative, assetLoader(project));
+          return { ok: true, message: "", dataUrl: null, html };
+        }
         if (kind !== "image") return { ok: false, message: "Mission Control shows images and HTML mockups.", dataUrl: null, html: null };
         const ext = (relative.split(".").pop() ?? "").toLowerCase();
         const mime = ext === "svg" ? "image/svg+xml" : ext === "jpg" ? "image/jpeg" : `image/${ext}`;
