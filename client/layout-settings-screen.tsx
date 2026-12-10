@@ -1,7 +1,8 @@
 /**
  * Settings, Plugins, Mission Control, Layout tab: the "Specs only" switch. On (the default), only the
  * Specs tab shows and the Live, Office, Queue and Review tabs, the sidebar badge and the Watchdog and
- * Queue settings pages are hidden. The watchdog, queue and review keep running either way.
+ * Queue settings pages are hidden, and the watchdog, queue dispatcher, review inbox, collision radar
+ * and Office tracking are paused on this host. Turning it off resumes them.
  */
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
@@ -39,8 +40,8 @@ export function LayoutSettingsScreen({ theme }: PluginSurfaceProps) {
           hint={
             message ??
             (ready.values.specsOnly
-              ? "Only the Specs tab shows. Live, Office, Queue and Review are hidden; the watchdog and queue still run."
-              : "All tabs show: Live, Specs, Office, Queue and Review.")
+              ? "Only the Specs tab shows. Live, Office, Queue and Review are hidden, and the watchdog, queue, review inbox and radar are paused."
+              : "All tabs show and every feature runs: Live, Specs, Office, Queue and Review.")
           }
           value={ready.values.specsOnly}
           disabled={ready.saving}

@@ -174,11 +174,11 @@ export default function contribute(server: PluginServerContext) {
     log,
     (summary, root) => {
       work.changed();
-      radar.noteTurn(summary, root);
+      if (!layout.specsOnly) radar.noteTurn(summary, root);
       // A plan step's status reads its last turn's checks and question.
       queue.refresh();
     },
-    () => settings.collisionRadar !== "off",
+    () => !layout.specsOnly && settings.collisionRadar !== "off",
   );
 
   const watchdog = createWatchdog(paseo, registry, needs, store, () => settings, log);
@@ -228,12 +228,37 @@ export default function contribute(server: PluginServerContext) {
 
   // The SDK arrives with the first hook, RPC or subscription (Paseo 0.17.4 doesn't give it to the
   // entry function). Everything that needs it starts then.
+  // "Specs only" pauses everything but Specs and the chat add-ons: the watchdog (hooks and timer),
+  // the Review inbox and collision radar hooks, the queue dispatcher and Office's live follow.
+  // Hooks stay registered and return at once; turning the setting off resumes all of it.
+  let enginePaused: boolean | null = null;
+  const applyLayout = () => {
+    const pause = layout.specsOnly;
+    if (pause === enginePaused) return;
+    enginePaused = pause;
+    for (const feature of ["watchdog", "inbox", "radar"]) paseo.setPaused(feature, pause);
+    queue.setPaused(pause);
+    const api = paseo.paseo();
+    if (pause) {
+      watchdog.pause();
+      activity.stop();
+    } else if (api) {
+      watchdog.start(api);
+      activity.start(api);
+    }
+    log.info("layout", pause ? "Specs only: watchdog, queue dispatcher, review inbox, radar and Office paused" : "All features running");
+  };
+  applyLayout();
+  layoutListeners.add(applyLayout);
+
   paseo.onPaseo("startup", (api) => {
     hosts.start(api);
-    watchdog.start(api);
     queue.start(api);
-    activity.start(api);
-    log.info("startup", "Mission Control running", { stateDirectory: resolveStateDirectory() });
+    if (!layout.specsOnly) {
+      watchdog.start(api);
+      activity.start(api);
+    }
+    log.info("startup", "Mission Control running", { stateDirectory: resolveStateDirectory(), specsOnly: layout.specsOnly });
   });
 
   paseo.handle(liveWatch, (_input, { paseo: api, push, signal }) => {

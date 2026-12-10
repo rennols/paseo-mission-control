@@ -76,6 +76,8 @@ export interface Watchdog {
   resetCounters(agentId: string): void;
   /** Starts the elapsed-time timer and reconciles cards with Paseo once the SDK is available. */
   start(paseo: PaseoApi): void;
+  /** Stops the timer but keeps the hooks ("Specs only"); `start` runs it again and reconciles. */
+  pause(): void;
   stop(): void;
 }
 
@@ -293,6 +295,10 @@ export function createWatchdog(
       timer.unref?.();
       // Give the directory subscription a moment to fill the registry first.
       setTimeout(() => void reconcile(paseo).catch((error: unknown) => log.error(FEATURE, "Reconcile failed", error)), 3_000).unref?.();
+    },
+    pause() {
+      if (timer) clearInterval(timer);
+      timer = null;
     },
     stop() {
       if (timer) clearInterval(timer);

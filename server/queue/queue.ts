@@ -122,6 +122,11 @@ export interface TaskQueue {
   /** Re-reads projects and profiles for the form. */
   refreshCatalog(paseo: PaseoApi): Promise<void>;
   onChange(listener: () => void): () => void;
+  /**
+   * Pauses the dispatcher ("Specs only"): no task starts and the unattended stop rule does not run.
+   * Hooks keep the state of tasks already running up to date. Resuming dispatches at once.
+   */
+  setPaused(paused: boolean): void;
   stop(): void;
 }
 
@@ -144,6 +149,7 @@ export function createTaskQueue(
   let dispatching = false;
   let again = false;
   let stopped = false;
+  let paused = false;
   let inReview: (agentId: string) => boolean = () => false;
 
   const tasks = () => store.state.queue;
@@ -287,7 +293,7 @@ export function createTaskQueue(
 
   /** Starts queued tasks while slots are free. Never runs twice at once. */
   async function dispatch(): Promise<void> {
-    if (!api || stopped) return;
+    if (!api || stopped || paused) return;
     if (dispatching) {
       again = true;
       return;
@@ -357,7 +363,7 @@ export function createTaskQueue(
 
   /** Once a minute: note worktree changes of running tasks, apply the unattended rule. */
   async function checkRunning(): Promise<void> {
-    if (!api) return;
+    if (!api || paused) return;
     const at = now();
     const busy = new Set(holders().map((holder) => holder.agentId));
     const stopMinutes = settings().unattendedStopMinutes;
@@ -544,7 +550,7 @@ export function createTaskQueue(
       return {
         generatedAt: at,
         hostLabel,
-        dispatcherReady: api !== null,
+        dispatcherReady: api !== null && !paused,
         slotLimit: current.slotLimit,
         unattendedStopMinutes: current.unattendedStopMinutes,
         holders: holders(),
@@ -554,7 +560,7 @@ export function createTaskQueue(
         ),
         plans: planViews(),
         ...(() => {
-          const next = describeNext(tasks(), states(), { busy: holders().length, limit: current.slotLimit, dispatcherReady: api !== null });
+          const next = describeNext(tasks(), states(), { busy: holders().length, limit: current.slotLimit, dispatcherReady: api !== null && !paused });
           return { nextUp: { text: next.text, tone: next.tone }, readyOrder: next.readyOrder };
         })(),
         projects: cached.projects.map((project) => ({ key: project.id, label: project.name, detail: project.path })),
@@ -818,6 +824,14 @@ export function createTaskQueue(
     onChange(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+
+    setPaused(value) {
+      if (paused === value) return;
+      paused = value;
+      log.info(FEATURE, value ? "Dispatcher paused (Specs only)" : "Dispatcher resumed");
+      if (!value) void dispatch();
+      changed();
     },
 
     stop() {

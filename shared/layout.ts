@@ -1,8 +1,9 @@
 /**
  * Which parts of Mission Control show. "Specs only" (the default since 2026-12-10) shows the Specs
  * tab alone and hides the Live, Office, Queue and Review tabs, the sidebar's "need you" badge and the
- * Watchdog and Queue settings pages. It hides UI only: the watchdog, queue dispatcher, review inbox
- * and chat add-ons keep running on the server. Turn it off to bring everything back.
+ * Watchdog and Queue settings pages, and pauses the watchdog, queue dispatcher, review inbox,
+ * collision radar and Office tracking on the server. Specs and the chat add-ons keep running. Turn it
+ * off to bring everything back.
  */
 import { defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";

@@ -100,12 +100,19 @@ export interface PaseoAdapter {
   paseoInstanceCount(): number;
   readonly registerSettings: PluginServerContext["registerSettings"];
   readonly handle: PluginServerContext["handle"];
+  /**
+   * Pauses or resumes a feature's hook handlers. A paused feature's handlers return at once without
+   * running ("Specs only" pauses the watchdog, inbox and radar). Hooks stay registered.
+   */
+  setPaused(feature: string, paused: boolean): void;
+  isPaused(feature: string): boolean;
 }
 
 export function createPaseoAdapter(server: PluginServerContext, log: PluginLogger): PaseoAdapter {
   const seen = new Set<PaseoApi>();
   let current: PaseoApi | null = null;
   const waiting = new Set<{ feature: string; listener: (paseo: PaseoApi) => void }>();
+  const paused = new Set<string>();
 
   function notify(paseo: PaseoApi, entry: { feature: string; listener: (paseo: PaseoApi) => void }): void {
     try {
@@ -159,6 +166,7 @@ export function createPaseoAdapter(server: PluginServerContext, log: PluginLogge
       context: PluginHookContext,
     ): Promise<HookResult<Name>> => {
       capture(context.paseo);
+      if (paused.has(feature)) return undefined as HookResult<Name>;
       const started = performance.now();
       try {
         return await handler(payload, context);
@@ -186,5 +194,10 @@ export function createPaseoAdapter(server: PluginServerContext, log: PluginLogge
     paseoInstanceCount: () => seen.size,
     registerSettings: server.registerSettings.bind(server),
     handle: server.handle.bind(server) as PluginServerContext["handle"],
+    setPaused(feature, value) {
+      if (value) paused.add(feature);
+      else paused.delete(feature);
+    },
+    isPaused: (feature) => paused.has(feature),
   };
 }
