@@ -143,7 +143,7 @@ function Fitted(props: Omit<Parameters<typeof DesignCanvas>[0], "width" | "heigh
   );
 }
 
-/** A gallery tile: the mockup at 16:10 with its kind tag and an expand mark. Opens the viewer. */
+/** A gallery tile: the mockup at 16:10, nothing drawn over it but an expand mark on hover. Opens the viewer. */
 export function DesignTile({ theme, spec, frame, onOpen }: { theme: PluginTheme; spec: SpecEntry; frame: DesignFrame; onOpen: () => void }) {
   const c = theme.colors;
   const tag = { position: "absolute" as const, top: 10, flexDirection: "row" as const, alignItems: "center" as const, gap: 5, height: 24, paddingHorizontal: 7, borderRadius: 6, backgroundColor: "rgba(0,0,0,0.6)" };
@@ -159,11 +159,7 @@ export function DesignTile({ theme, spec, frame, onOpen }: { theme: PluginTheme;
       {({ hovered }: Hover) => (
         <View style={{ aspectRatio: 1.6, borderRadius: 12, borderWidth: 1, borderColor: hovered ? c.foregroundMuted : c.border, backgroundColor: c.surface1, overflow: "hidden" }}>
           <Fitted theme={theme} spec={spec} frame={frame} />
-          <View style={{ ...tag, left: 10 }}>
-            <LineIcon name={frame.kind === "html" ? "code-xml" : "image"} size={11} color="#fff" />
-            <Text style={{ color: "#fff", fontSize: 11, fontWeight: "700" }}>{kindWord(frame)}</Text>
-          </View>
-          <View style={{ ...tag, right: 10, width: 28, height: 28, justifyContent: "center", paddingHorizontal: 0, opacity: hovered ? 1 : 0.8 }}>
+          <View style={{ ...tag, right: 10, width: 28, height: 28, justifyContent: "center", paddingHorizontal: 0, opacity: hovered ? 1 : 0 }}>
             <LineIcon name="maximize-2" size={13} color="#fff" />
           </View>
         </View>
@@ -209,6 +205,17 @@ function IconBox({ theme, icon, label, onPress, disabled = false, size = 34 }: {
       <LineIcon name={icon} size={16} color={c.foregroundMuted} />
     </Pressable>
   );
+}
+
+/** A UI block's text as lines: "• a • b" (how the parser keeps bullets) becomes a list again. */
+export function blockLines(text: string): { bullet: boolean; text: string }[] {
+  const out: { bullet: boolean; text: string }[] = [];
+  for (const para of text.split(/\n{2,}/)) {
+    const parts = para.split(/\s*•\s+/);
+    if ((parts[0] ?? "").trim()) out.push({ bullet: false, text: (parts[0] as string).trim() });
+    for (const part of parts.slice(1)) if (part.trim()) out.push({ bullet: true, text: part.trim() });
+  }
+  return out;
 }
 
 export interface ViewerItem {
@@ -329,7 +336,14 @@ export function DesignViewer({ theme, spec, items, index, onIndex, onClose, comp
             {item.text ? (
               <View>
                 <Text style={label}>From the spec</Text>
-                <Text style={{ color: c.foregroundMuted, fontSize: 13.5, lineHeight: 21 }}>{item.text}</Text>
+                <View style={{ gap: 6 }}>
+                  {blockLines(item.text).map((line, at) => (
+                    <View key={at} style={{ flexDirection: "row", gap: 8 }}>
+                      {line.bullet ? <View style={{ width: 4, height: 4, borderRadius: 2, marginTop: 9, backgroundColor: c.foregroundMuted }} /> : null}
+                      <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 13.5, lineHeight: 21 }}>{line.text}</Text>
+                    </View>
+                  ))}
+                </View>
               </View>
             ) : null}
             <View>

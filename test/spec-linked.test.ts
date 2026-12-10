@@ -4,6 +4,7 @@ import {
   addChange,
   designFor,
   designSources,
+  inlineMockup,
   forSpec,
   formatChange,
   linkOps,
@@ -167,6 +168,53 @@ describe("design", () => {
     expect(designRefs(text)).toEqual(["../design/ui-01-setup.html", "./shots/ui-01-phone.png", "docs/design/flow.svg", "docs/design/raw.jpeg"]);
   });
 
+  it("keeps one card when a UI block names a file the front matter lists", () => {
+    const sources = designSources({
+      path: "docs/specs/SPEC-3001.md",
+      meta: { design: ["docs/design/mockups/ui-05-setup.html"] } as SpecEntry["meta"],
+      surfaces: [
+        { id: "UI-01", title: "SDK onboarding", text: null, mockup: true, files: ["ui-05-setup.html"] },
+        { id: "UI-02", title: "Admin", text: null, mockup: true, files: ["ui-08-admin.html"] },
+      ],
+    });
+    expect(sources.map((source) => [source.ui, source.tries])).toEqual([
+      ["UI-01", ["docs/design/mockups/ui-05-setup.html"]],
+      ["UI-02", ["docs/specs/ui-08-admin.html", "ui-08-admin.html", "docs/design/mockups/ui-08-admin.html"]],
+    ]);
+  });
+
+  it("puts a mockup's linked CSS, scripts, images and fonts inline, and leaves URLs alone", async () => {
+    const files: Record<string, string> = {
+      "docs/design/mockups/mock.css": '@import "base.css"; body { background: url(img/bg.png); }',
+      "docs/design/mockups/base.css": "h1 { font-family: X; } @font-face { src: url('/fonts/x.woff2'); }",
+      "docs/design/mockups/app.js": "window.ok = 1; '</script>'",
+    };
+    const asked: string[] = [];
+    const load = async (relative: string, as: "text" | "data") => {
+      asked.push(`${as}:${relative}`);
+      if (as === "data") return relative.includes("..") ? null : `data:x/${relative.split(".").pop()};base64,AA`;
+      return files[relative] ?? null;
+    };
+    const html = [
+      '<link rel="stylesheet" href="mock.css">',
+      '<link rel="stylesheet" href="https://fonts.example.com/a.css">',
+      '<script src="./app.js"></script>',
+      '<img alt="logo" src="../shared/logo.svg">',
+      '<div style="background:url(\'img/hero.jpg\')"></div>',
+    ].join("\n");
+    const out = await inlineMockup(html, "docs/design/mockups/ui-05.html", load);
+    expect(out).toContain("h1 { font-family: X; }");
+    expect(out).toContain('url("data:x/woff2;base64,AA")');
+    expect(out).toContain('body { background: url("data:x/png;base64,AA"); }');
+    expect(out).toContain('href="https://fonts.example.com/a.css"');
+    expect(out).toContain("window.ok = 1; '<\\/script>'");
+    expect(out).toContain('src="data:x/svg;base64,AA"');
+    expect(out).toContain("url(&quot;data:x/jpg;base64,AA&quot;)");
+    expect(asked).toContain("data:fonts/x.woff2");
+    expect(asked).toContain("data:docs/design/shared/logo.svg");
+    expect(asked.some((entry) => entry.includes("fonts.example.com"))).toBe(false);
+  });
+
   it("lists where to look for each design file, front matter first", () => {
     const sources = designSources({
       path: "docs/specs/SPEC-2001.md",
@@ -174,7 +222,7 @@ describe("design", () => {
       surfaces: [{ id: "UI-01", title: "Setup", text: null, mockup: true, files: ["../design/ui-01.html", "docs/design/ui-02.png", "/design/root.svg", "../../../../etc/passwd.png"] }],
     });
     expect(sources.map((source) => [source.ui, source.tries])).toEqual([
-      ["UI-02", ["docs/design/ui-02.png"]],
+      ["UI-01", ["docs/design/ui-02.png"]],
       ["UI-01", ["docs/design/ui-01.html"]],
       ["UI-01", ["design/root.svg"]],
     ]);

@@ -26,7 +26,7 @@ import { FONT, LineIcon, MONO, tint } from "./parts";
 import { orphanAccept, traceRows, contractChanged, type Part, type PartState, type TraceRow } from "./spec-linked-model";
 import { IdChip, StoryText, TextButton, useAction } from "./spec-parts";
 import { DecideMark } from "./spec-header";
-import { DesignTile, DesignViewer, type ViewerItem } from "./design-viewer";
+import { DesignTile, DesignViewer, kindWord, type ViewerItem } from "./design-viewer";
 
 type IconName = Parameters<typeof LineIcon>[0]["name"];
 
@@ -602,7 +602,17 @@ function DesignView({ theme, spec, linked, compact, onPreview }: { theme: Plugin
             return (
               <View key={frame.path} style={{ width: cardWidth, gap: 9 }}>
                 <DesignTile theme={theme} spec={spec} frame={frame} onOpen={() => onPreview(frame.path)} />
-                {caption(frame.ui, surfaceTitle(spec, frame.ui) ?? item?.title ?? frame.name, <Text numberOfLines={1} style={{ flexShrink: 1, maxWidth: "45%", color: c.foregroundMuted, fontSize: FONT.meta }}>{frame.name}</Text>)}
+                {caption(
+                  frame.ui,
+                  surfaceTitle(spec, frame.ui) ?? item?.title ?? frame.name,
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, maxWidth: "50%" }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, height: 20, paddingHorizontal: 6, borderRadius: 5, backgroundColor: c.surface2 }}>
+                      <LineIcon name={frame.kind === "html" ? "code-xml" : "image"} size={10} color={c.foregroundMuted} />
+                      <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontWeight: "700" }}>{kindWord(frame)}</Text>
+                    </View>
+                    <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: FONT.meta }}>{frame.name}</Text>
+                  </View>,
+                )}
                 <View style={{ flexDirection: "row", gap: 5, flexWrap: "wrap" }}>{chips(theme, servesOf(spec, frame.ui))}</View>
               </View>
             );

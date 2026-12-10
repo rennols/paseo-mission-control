@@ -437,6 +437,117 @@ export function designKind(file: string): DesignFrame["kind"] {
   return "other";
 }
 
+/** "a/./b/../c" → "a/c"; null when it climbs above where it starts. Forward slashes only. */
+export function normPath(value: string): string | null {
+  const parts: string[] = [];
+  for (const part of value.replace(/\\/g, "/").split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (parts.length === 0) return null;
+      parts.pop();
+    } else parts.push(part);
+  }
+  return parts.join("/") || null;
+}
+
+/** Loads one asset a mockup links to, by project-relative path: CSS or JS as text, the rest as a data URL. */
+export type AssetLoader = (relative: string, as: "text" | "data") => Promise<string | null>;
+
+const REMOTE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
+
+/** A mockup's reference resolved against the file it sits in. Null for URLs, anchors and data. */
+export function assetPath(ref: string, fromFile: string): string | null {
+  const clean = ref.trim().replace(/^['"]|['"]$/g, "").split(/[?#]/)[0] ?? "";
+  if (!clean || REMOTE.test(ref.trim())) return null;
+  let decoded = clean;
+  try {
+    decoded = decodeURIComponent(clean);
+  } catch {
+    // Keep it as written.
+  }
+  if (decoded.startsWith("/")) return normPath(decoded);
+  const dir = fromFile.includes("/") ? fromFile.slice(0, fromFile.lastIndexOf("/")) : "";
+  return normPath(dir ? `${dir}/${decoded}` : decoded);
+}
+
+async function replaceAsync(text: string, pattern: RegExp, swap: (match: RegExpExecArray) => Promise<string>): Promise<string> {
+  const parts: string[] = [];
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    parts.push(text.slice(last, match.index), await swap(match as RegExpExecArray));
+    last = (match.index ?? 0) + match[0].length;
+  }
+  parts.push(text.slice(last));
+  return parts.join("");
+}
+
+/** url(...) and @import in a stylesheet: files in the project become data URLs or inline CSS. */
+async function inlineCss(css: string, fromFile: string, load: AssetLoader, depth: number): Promise<string> {
+  let out = css;
+  if (depth < 3) {
+    out = await replaceAsync(out, /@import\s+(?:url\(\s*)?(['"]?)([^'")\s;]+)\1\s*\)?([^;]*);/gi, async (match) => {
+      const relative = assetPath(match[2] ?? "", fromFile);
+      const text = relative ? await load(relative, "text") : null;
+      if (text === null || !relative) return match[0];
+      const inner = await inlineCss(text, relative, load, depth + 1);
+      const media = (match[3] ?? "").trim();
+      return media ? `@media ${media} {\n${inner}\n}` : inner;
+    });
+  }
+  return replaceAsync(out, /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, async (match) => {
+    const relative = assetPath(match[2] ?? "", fromFile);
+    const data = relative ? await load(relative, "data") : null;
+    return data ? `url("${data}")` : match[0];
+  });
+}
+
+const attr = (tag: string, name: string) => new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag);
+const attrValue = (tag: string, name: string) => {
+  const found = attr(tag, name);
+  return found ? (found[1] ?? found[2] ?? found[3] ?? "") : null;
+};
+
+/**
+ * An HTML mockup made whole for the sandbox, which reaches no files and no network: linked
+ * stylesheets and scripts from the project are put inline, and images, fonts and media (in
+ * attributes, inline styles and CSS) become data URLs. URLs to the web stay as they are and
+ * won't load. Only reads, through `load`, which keeps every path inside the project.
+ */
+export async function inlineMockup(html: string, fromFile: string, load: AssetLoader): Promise<string> {
+  let out = html;
+  out = await replaceAsync(out, /<link\b[^>]*>/gi, async (match) => {
+    const tag = match[0];
+    if (!/stylesheet/i.test(attrValue(tag, "rel") ?? "")) return tag;
+    const relative = assetPath(attrValue(tag, "href") ?? "", fromFile);
+    const css = relative ? await load(relative, "text") : null;
+    if (css === null || !relative) return tag;
+    const media = attrValue(tag, "media");
+    return `<style${media ? ` media="${media}"` : ""}>\n${(await inlineCss(css, relative, load, 0)).replace(/<\/style/gi, "<\\/style")}\n</style>`;
+  });
+  out = await replaceAsync(out, /<script\b([^>]*)>\s*<\/script>/gi, async (match) => {
+    const tag = match[0];
+    const src = attrValue(tag, "src");
+    const relative = src ? assetPath(src, fromFile) : null;
+    const js = relative ? await load(relative, "text") : null;
+    if (js === null) return tag;
+    const attrs = (match[1] ?? "").replace(/\s(?:src|integrity|crossorigin)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+    return `<script${attrs}>\n${js.replace(/<\/script/gi, "<\\/script")}\n</script>`;
+  });
+  out = await replaceAsync(out, /<style\b([^>]*)>([\s\S]*?)<\/style>/gi, async (match) => `<style${match[1] ?? ""}>${await inlineCss(match[2] ?? "", fromFile, load, 0)}</style>`);
+  out = await replaceAsync(out, /<(img|source|video|audio|image|use|input)\b[^>]*>/gi, async (match) => {
+    let tag = match[0];
+    for (const name of ["src", "poster", "href", "xlink:href"]) {
+      const value = attrValue(tag, name);
+      const relative = value ? assetPath(value, fromFile) : null;
+      const data = relative ? await load(relative, "data") : null;
+      if (data && value !== null) tag = tag.replace(attr(tag, name)?.[0] ?? "", ` ${name}="${data}"`);
+    }
+    return tag;
+  });
+  out = await replaceAsync(out, /\sstyle\s*=\s*"([^"]*)"/gi, async (match) => ` style="${(await inlineCss(match[1] ?? "", fromFile, load, 3)).replace(/"/g, "&quot;")}"`);
+  return out;
+}
+
 /**
  * Where to look for each design file: the front matter's `design:` list (project-relative), then
  * every image or HTML path a UI block names. A block's path is tried next to the spec file first
@@ -447,27 +558,27 @@ export function designKind(file: string): DesignFrame["kind"] {
 export function designSources(spec: Pick<SpecEntry, "path" | "meta" | "surfaces">): { ref: string; ui: string | null; tries: string[] }[] {
   const out: { ref: string; ui: string | null; tries: string[] }[] = [];
   const dir = spec.path.includes("/") ? spec.path.slice(0, spec.path.lastIndexOf("/")) : "";
-  const norm = (value: string) => {
-    const parts: string[] = [];
-    for (const part of value.replace(/\\/g, "/").split("/")) {
-      if (part === "" || part === ".") continue;
-      if (part === "..") {
-        if (parts.length === 0) return null;
-        parts.pop();
-      } else parts.push(part);
-    }
-    return parts.join("/") || null;
-  };
+  const norm = normPath;
   const push = (ref: string, ui: string | null, tries: (string | null)[]) => {
     const clean = [...new Set(tries.filter((entry): entry is string => Boolean(entry)))];
     if (clean.length === 0 || out.some((entry) => entry.tries.some((tried) => clean.includes(tried)))) return;
     out.push({ ref, ui, tries: clean });
   };
   for (const relative of spec.meta.design) push(relative, designFor(relative, spec.surfaces), [norm(relative)]);
+  const base = (value: string) => (value.split("/").pop() ?? value).toLowerCase();
+  // Folders the front matter's files live in: a bare name in a UI block is looked for there too.
+  const folders = [...new Set(spec.meta.design.map((relative) => normPath(relative)?.split("/").slice(0, -1).join("/") ?? "").filter(Boolean))];
   for (const surface of spec.surfaces) {
     for (const ref of surface.files ?? []) {
+      // The same file the front matter already lists, named by its file name: one card, not two.
+      const same = out.find((entry) => base(entry.tries[0] ?? "") === base(ref));
+      if (same) {
+        const known = spec.surfaces.some((entry) => entry.id.toUpperCase() === (same.ui ?? "").toUpperCase());
+        if (!known) same.ui = surface.id;
+        continue;
+      }
       const rooted = ref.startsWith("/");
-      push(ref, surface.id, rooted ? [norm(ref)] : [norm(`${dir}/${ref}`), norm(ref)]);
+      push(ref, surface.id, rooted ? [norm(ref)] : [norm(`${dir}/${ref}`), norm(ref), ...folders.map((folder) => norm(`${folder}/${ref}`))]);
     }
   }
   return out.slice(0, 24);
