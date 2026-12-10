@@ -1,0 +1,238 @@
+import { describe, expect, it } from "vitest";
+import { changedIds } from "../server/specs/linked";
+import {
+  addChange,
+  designFor,
+  forSpec,
+  formatChange,
+  linkOps,
+  parseChangelog,
+  parseContract,
+  parseGaps,
+  readAgentChange,
+  routeKey,
+  setGapDecision,
+  withoutChangeBlock,
+} from "../server/specs/linked-model";
+
+const GAPS = `# Known gaps
+
+Things the code does differently from its spec.
+
+### SPEC-1205 AC-03: Chips at 360 px
+
+- **Spec says:** long names truncate, full name on hover (Acceptance criteria, AC-03)
+- **Code does:** names wrap to a second line (\`client/card.tsx:88\`)
+- **Found by:** reviewer, 2026-12-09
+- **Decision:** owner to decide
+
+### SPEC-1207 FR-01: Shared labels
+
+- **Spec says:** labels are shared across boards
+- **Code does:** per board (\`server/labels.ts:12\`)
+- **Found by:** implementer, 2026-12-08
+- **Decision:** accepted by owner 2026-12-09
+
+### SPEC-1205 FR-01: 11th label message
+
+- **Spec says:** an 11th label is refused with a message
+- **Code does:** refused, no message
+`;
+
+const LOG = `# Changelog
+
+## 2026-12-02 — SPEC-1205, SPEC-1207: Label name up to 60 characters
+
+- **Affected:** SPEC-1205 FR-02, SPEC-1207 FR-01; contract Label.name
+- **Before → after:** names up to 40 characters → up to 60
+- **Why:** Real board names ran past 40.
+- **Decided by:** Ren
+
+## 2026-11-30 — SPEC-0902: CSV export
+
+- **Affected:** SPEC-0902 US-01
+- **Before → after:** none → CSV
+- **Why:** Asked for.
+- **Decided by:** Ren
+`;
+
+describe("known gaps", () => {
+  it("reads the owner's format", () => {
+    const gaps = parseGaps(GAPS);
+    expect(gaps).toHaveLength(3);
+    expect(gaps[0]).toMatchObject({ specs: ["SPEC-1205"], ref: "AC-03", title: "Chips at 360 px", file: "client/card.tsx", line: 88, does: "names wrap to a second line", foundBy: "reviewer, 2026-12-09", decision: "owner" });
+    expect(gaps[1]?.decision).toBe("accepted");
+    expect(gaps[2]).toMatchObject({ decision: null, file: null, does: "refused, no message" });
+    expect(forSpec(gaps, ["SPEC-1205"]).map((gap) => gap.ref)).toEqual(["AC-03", "FR-01"]);
+  });
+
+  it("rewrites only the Decision line, or adds one", () => {
+    const gaps = parseGaps(GAPS);
+    const first = gaps[0]!;
+    const next = setGapDecision(GAPS, first.at, first.heading, "accepted", "2026-12-10")!;
+    expect(parseGaps(next)[0]?.decisionText).toBe("accepted by owner 2026-12-10");
+    expect(next.split("\n").length).toBe(GAPS.split("\n").length);
+    const last = gaps[2]!;
+    const added = setGapDecision(GAPS, last.at, last.heading, "later", "2026-12-10")!;
+    expect(parseGaps(added)[2]?.decision).toBe("later");
+    expect(setGapDecision(GAPS, first.at, "SPEC-1205 AC-03: Renamed", "later", "2026-12-10")).toBeNull();
+  });
+});
+
+describe("changelog", () => {
+  it("reads entries and their specs", () => {
+    const entries = parseChangelog(LOG);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ date: "2026-12-02", specs: ["SPEC-1205", "SPEC-1207"], summary: "Label name up to 60 characters", before: "names up to 40 characters", after: "up to 60", decidedBy: "Ren" });
+    expect(entries[0]?.affected).toEqual(["SPEC-1205 FR-02", "SPEC-1207 FR-01", "contract Label.name"]);
+    expect(forSpec(entries, ["SPEC-0902"])).toHaveLength(1);
+  });
+
+  it("adds a new entry above the newest one", () => {
+    const block = formatChange({ date: "2026-12-10", specs: ["SPEC-1205"], summary: "Chips testable", affected: ["SPEC-1205 AC-03"], before: "look nice", after: "truncate", why: "Not testable.", decidedBy: "spec agent, accepted by Ren" });
+    const next = parseChangelog(addChange(LOG, block));
+    expect(next.map((entry) => entry.date)).toEqual(["2026-12-10", "2026-12-02", "2026-11-30"]);
+    expect(next[0]?.decidedBy).toBe("spec agent, accepted by Ren");
+    expect(addChange("", block).startsWith("# Changelog\n\n## 2026-12-10")).toBe(true);
+  });
+
+  it("reads the spec agent's changelog block and hides it from the note", () => {
+    const note = "Made AC-03 testable.\n\n```changelog\nChips testable at 360 px\n- **Affected:** SPEC-1205 AC-03\n- **Before → after:** look nice → truncate with hover\n- **Why:** Not testable as written.\n```";
+    expect(readAgentChange(note)).toEqual({ summary: "Chips testable at 360 px", affected: ["SPEC-1205 AC-03"], before: "look nice", after: "truncate with hover", why: "Not testable as written." });
+    expect(withoutChangeBlock(note)).toBe("Made AC-03 testable.");
+    expect(readAgentChange("no block")).toBeNull();
+  });
+
+  it("names the ids a change touched", () => {
+    expect(changedIds("| AC-01 | a |\n| AC-02 | b |", "| AC-01 | a |\n| AC-02 | c |\n| AC-03 | d |", "SPEC-1205")).toEqual(["SPEC-1205 AC-02", "SPEC-1205 AC-03"]);
+  });
+});
+
+describe("contracts", () => {
+  const yaml = `openapi: 3.0.0
+paths:
+  /labels:
+    post:
+      summary: Create a label
+      x-spec: US-01
+  /labels/{id}:
+    patch:
+      summary: Rename a label
+    delete:
+      summary: Delete a label
+components:
+  schemas:
+    Label:
+      type: object
+`;
+  it("reads OpenAPI YAML calls and schemas", () => {
+    const parsed = parseContract(yaml, "labels.openapi.yaml");
+    expect(parsed.ops.map((op) => `${op.method} ${op.path}`)).toEqual(["POST /labels", "PATCH /labels/{id}", "DELETE /labels/{id}"]);
+    expect(parsed.ops[0]).toMatchObject({ summary: "Create a label", uses: ["US-01"], line: 4 });
+    expect(parsed.sections).toEqual([{ title: "Label", line: 14 }]);
+  });
+
+  it("reads Markdown contracts and links calls to the spec", () => {
+    const parsed = parseContract("# Labels API\n\n## Create\n\n`POST /labels` makes a label.\n\n## Rename\n\nPATCH /labels/:id\n", "labels.md");
+    expect(parsed.ops.map((op) => `${op.method} ${op.path}`)).toEqual(["POST /labels", "PATCH /labels/:id"]);
+    const linked = linkOps(parsed.ops, {
+      stories: ["add a label"],
+      storyIds: ["US-01"],
+      storyBodies: [null],
+      requirements: [{ id: "FR-02", title: "Rename", serves: ["US-02"], text: "Calls PATCH /labels/{id}." }],
+      acceptance: ["POST /labels refuses an 11th label"],
+      acceptIds: ["AC-01"],
+    });
+    expect(linked[0]?.uses).toEqual(["AC-01"]);
+    expect(linked[1]?.uses).toEqual(["FR-02"]);
+    expect(routeKey("/cards?label=x")).toBe("/cards");
+  });
+});
+
+describe("design", () => {
+  it("matches files to UI blocks", () => {
+    const surfaces = [{ id: "UI-01", title: "Chips", text: null }, { id: "UI-02", title: "Manage", text: "See docs/design/manage.png" }];
+    expect(designFor("docs/design/1205-ui-01.png", surfaces)).toBe("UI-01");
+    expect(designFor("docs/design/manage.png", surfaces)).toBe("UI-02");
+    expect(designFor("docs/design/other.png", surfaces)).toBeNull();
+  });
+});
+
+import { partTiles, readyChecks, traceRows } from "../client/spec-linked-model";
+import type { SpecEntry, SpecLinked } from "../shared/specs";
+
+describe("the parts strip", () => {
+  const spec = {
+    stories: ["As a member, I want to add a label, so that I sort work", "As an admin, I want to rename a label, so that names stay current", "As a viewer, I want to filter, so that I see my work"],
+    storyIds: ["US-01", "US-02", "US-03"],
+    storyBodies: [null, null, null],
+    requirements: [{ id: "FR-01", title: "Add", serves: ["US-01"], text: null }, { id: "FR-02", title: "Rename", serves: ["US-02"], text: null }],
+    acceptance: ["11th label refused", "rename shows everywhere", "contrast 4.5:1"],
+    acceptIds: ["AC-01", "AC-02", "AC-03"],
+    acceptCovers: [["FR-01"], ["US-02"], []],
+    acceptProof: ["unit test", null, null],
+    surfaces: [{ id: "UI-01", title: "Chips (US-01)", text: null, mockup: true }, { id: "UI-02", title: "Filter", text: "Serves US-03", mockup: false }],
+    questions: [],
+    meta: { specId: "SPEC-1205", approvedBy: "owner, 2026-12-02", brief: null, design: [], designApproved: null, contract: "docs/labels.md", prd: null, designSystem: null },
+  } as unknown as SpecEntry;
+  const linked: SpecLinked = {
+    workspaceId: null,
+    contract: { path: "docs/labels.md", exists: true, ops: [{ method: "POST", path: "/labels", summary: null, line: 3, uses: ["AC-01"] }, { method: "DELETE", path: "/labels/:id", summary: null, line: 9, uses: [] }], sections: [], approvedOn: "2026-12-02", commits: [], uncommitted: true, error: null },
+    design: [],
+    gapsFile: "docs/KNOWN-GAPS.md",
+    gapsExists: true,
+    gapsEditedAt: 1,
+    gaps: [{ at: 4, heading: "SPEC-1205 AC-02: Rename", specs: ["SPEC-1205"], ref: "AC-02", title: "Rename", says: null, does: null, file: null, line: null, foundBy: null, decision: "owner", decisionText: "owner to decide" }],
+    changelogFile: "docs/CHANGELOG.md",
+    changelogExists: true,
+    changelog: [],
+    gitUser: "Ren",
+  };
+
+  it("joins stories to acceptance, calls, UI and gaps", () => {
+    const rows = traceRows(spec, linked);
+    expect(rows.map((row) => row.accept)).toEqual([[0], [1], []]);
+    expect(rows[0]?.ops.map((op) => op.path)).toEqual(["/labels"]);
+    expect(rows[0]?.ui).toEqual([{ id: "UI-01", drawn: true }]);
+    expect(rows[2]?.ui).toEqual([{ id: "UI-02", drawn: false }]);
+    expect(rows[1]?.gaps.map((gap) => gap.ref)).toEqual(["AC-02"]);
+  });
+
+  it("points out what stands between the spec and building it", () => {
+    const states = Object.fromEntries(readyChecks(spec, linked).map((check) => [check.key, check.state]));
+    expect(states).toEqual({ stories: "warn", acceptance: "part", contract: "warn", design: "part", doc: "ok", gaps: "warn" });
+    const tiles = partTiles(spec, linked);
+    expect(tiles.map((tile) => tile.key)).toEqual(["stories", "acceptance", "contract", "design", "gaps", "changelog"]);
+    expect(tiles.find((tile) => tile.key === "contract")?.detail).toBe("changed");
+    expect(tiles.find((tile) => tile.key === "gaps")?.detail).toBe("1 to decide");
+  });
+});
+
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createLinked } from "../server/specs/linked";
+
+describe("the changelog entry on accept", () => {
+  it("writes the agent's entry with the git user as the decider", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "mc-linked-"));
+    mkdirSync(path.join(root, "docs"));
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["config", "user.name", "Ren"], { cwd: root });
+    writeFileSync(path.join(root, "docs/CHANGELOG.md"), LOG);
+    const spec = { id: "SPEC-1205", meta: { specId: "SPEC-1205" } } as unknown as SpecEntry;
+    const specs = { find: () => ({ spec, projectPath: root, projectName: "p" }) } as never;
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} } as never;
+    const linked = createLinked({ specs, log: quiet });
+    const note = "Made AC-03 testable.\n\n```changelog\nChips testable at 360 px\n- **Affected:** SPEC-1205 AC-03\n- **Before → after:** look nice → truncate with hover\n- **Why:** Not testable as written.\n```";
+    await linked.recordAccepted("k", "| AC-03 | look nice |", "| AC-03 | truncate |", note);
+    const entries = parseChangelog(readFileSync(path.join(root, "docs/CHANGELOG.md"), "utf8"));
+    expect(entries[0]).toMatchObject({ specs: ["SPEC-1205"], summary: "Chips testable at 360 px", decidedBy: "spec agent, accepted by Ren", before: "look nice" });
+    expect(entries).toHaveLength(3);
+    // Without the agent's block: the ids it touched and its first line.
+    await linked.recordAccepted("k", "| AC-01 | a |", "| AC-01 | b |", "Tightened AC-01.");
+    const again = parseChangelog(readFileSync(path.join(root, "docs/CHANGELOG.md"), "utf8"));
+    expect(again[0]).toMatchObject({ summary: "Tightened AC-01.", affected: ["SPEC-1205 AC-01"], decidedBy: "spec agent, accepted by Ren" });
+  });
+});

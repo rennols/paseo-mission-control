@@ -21,6 +21,7 @@ import { LOCAL, type Registry } from "../live/registry";
 import type { CatalogService, LaunchConfig } from "../queue/catalog";
 import type { StateStore } from "../state/store";
 import { askPrompt, commentsMessage, firstMessage, foldTimeline, specPreamble } from "./agent-text";
+import { withoutChangeBlock } from "./linked-model";
 import { extractProposal, lineDiff, trimDiff } from "./model";
 import type { ReviewService } from "./review";
 import type { SpecsService } from "./specs";
@@ -50,7 +51,7 @@ interface Channel {
   push: (chat: SpecChat) => void;
   agentId: string | null;
   messages: ChatMessage[];
-  proposal: (Proposal & { text: string }) | null;
+  proposal: (Proposal & { text: string; raw: string }) | null;
   error: string | null;
   release: (() => void) | null;
   timer: ReturnType<typeof setTimeout> | null;
@@ -72,6 +73,8 @@ export function createSpecChat(deps: {
   store: StateStore;
   log: PluginLogger;
   now?: () => number;
+  /** After an accepted proposal is written: the file before, after, and the agent's message. */
+  onAccepted?: (key: string, before: string, after: string, note: string) => Promise<void>;
 }): SpecChatService {
   const { specs, reviews, catalog, registry, store, log } = deps;
   const now = deps.now ?? Date.now;
@@ -89,7 +92,7 @@ export function createSpecChat(deps: {
     const entry = channel.agentId ? registry.get(LOCAL, channel.agentId) : undefined;
     let status: SpecChat["status"] = channel.agentId ? "idle" : "none";
     if (entry) status = entry.status === "working" ? "working" : entry.status === "waiting" ? "waiting" : entry.status === "error" || entry.status === "stuck" ? "error" : "idle";
-    const { text: _text, ...proposal } = channel.proposal ?? { text: "" };
+    const { text: _text, raw: _raw, ...proposal } = channel.proposal ?? { text: "", raw: "" };
     return {
       key: channel.key,
       who: channel.who,
@@ -146,7 +149,7 @@ export function createSpecChat(deps: {
     const full = lineDiff(current.text, found.text);
     const added = full.filter((line) => line.kind === "add").length;
     const removed = full.filter((line) => line.kind === "del").length;
-    channel.proposal = added + removed === 0 ? null : { id, note: found.note, diff: trimDiff(full), added, removed, editedAt: current.editedAt, text: found.text };
+    channel.proposal = added + removed === 0 ? null : { id, note: withoutChangeBlock(found.note), diff: trimDiff(full), added, removed, editedAt: current.editedAt, text: found.text, raw: found.note };
   }
 
   function schedule(channel: Channel) {
@@ -262,15 +265,18 @@ export function createSpecChat(deps: {
       const channel = [...channels].find((entry) => entry.key === key && entry.who === "spec" && entry.proposal?.id === id);
       const found = specs.find(key);
       if (!channel?.proposal || !found) return { ok: false, message: "That proposal is gone. Open the chat again." };
-      const result = await specs.save(found.spec.projectId, found.spec.path, channel.proposal.text, editedAt);
+      const { text: proposed, raw } = channel.proposal;
+      const before = await specs.read(found.spec.projectId, found.spec.path);
+      const result = await specs.save(found.spec.projectId, found.spec.path, proposed, editedAt);
       if (result.ok) {
+        if (deps.onAccepted) await deps.onAccepted(key, before.ok ? before.text : "", proposed, raw);
         store.state.discardedProposals[key] = id;
         store.changed();
         for (const entry of channels) if (entry.key === key) {
           entry.proposal = null;
           emit(entry);
         }
-        return { ok: true, message: "Wrote the agent's version to the spec. Not committed." };
+        return { ok: true, message: deps.onAccepted ? "Wrote the agent's version to the spec and added a changelog entry. Not committed." : "Wrote the agent's version to the spec. Not committed." };
       }
       return result;
     },

@@ -1,0 +1,456 @@
+/**
+ * Pure rules for what a spec links to: the project's known gaps (docs/KNOWN-GAPS.md) and changelog
+ * (docs/CHANGELOG.md) in the owner's formats, the calls a contract file defines, and which design
+ * file draws which UI block. Unit tested in test/spec-linked.test.ts.
+ *
+ * Known gap:
+ *   ### SPEC-1205 AC-03: Chips at 360 px
+ *   - **Spec says:** long names truncate (Acceptance criteria, AC-03)
+ *   - **Code does:** names wrap (`client/card.tsx:88`)
+ *   - **Found by:** reviewer, 2026-12-09
+ *   - **Decision:** fix later | owner to decide | accepted by owner 2026-12-09
+ *
+ * Changelog entry:
+ *   ## 2026-12-02 — SPEC-1205, SPEC-1207: Label name up to 60 characters
+ *   - **Affected:** SPEC-1205 FR-02, SPEC-1207 FR-01; contract Label.name
+ *   - **Before → after:** up to 40 characters → up to 60
+ *   - **Why:** Real board names ran past 40.
+ *   - **Decided by:** Ren
+ */
+import type { ContractOp, DesignFrame, GapDecision, SpecChange, SpecEntry, SpecGap } from "../../shared/specs";
+
+const SPEC_ID = /\bSPEC-[A-Z0-9]+(?:-[A-Z0-9]+)?\b/gi;
+const ITEM_ID = /\b(?:US|FR|AC|UI|NFR)-\d+\b/i;
+const BULLET = /^\s*[-*+]\s+(?:\*\*|__)(.+?)(?:\*\*|__)\s*:?\s*(.*)$/;
+const FENCE = /^\s*(`{3,}|~{3,})/;
+
+function clean(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Lines outside fenced code blocks, with their index. */
+function visibleLines(text: string): { line: string; at: number }[] {
+  const out: { line: string; at: number }[] = [];
+  let fence: string | null = null;
+  text.split(/\r?\n/).forEach((line, at) => {
+    const open = FENCE.exec(line);
+    if (open) {
+      const mark = (open[1] ?? "").slice(0, 3);
+      if (fence === null) fence = mark;
+      else if (fence === mark) fence = null;
+      return;
+    }
+    if (fence === null) out.push({ line, at });
+  });
+  return out;
+}
+
+/** "Spec says:" → "spec says". */
+function label(raw: string): string {
+  return raw.replace(/[:*_]+$/g, "").trim().toLowerCase();
+}
+
+function specIds(text: string): string[] {
+  return [...new Set((text.match(SPEC_ID) ?? []).map((id) => id.toUpperCase()))];
+}
+
+export function readDecision(text: string | null): GapDecision | null {
+  const value = (text ?? "").toLowerCase().replace(/[`*_]/g, "").trim();
+  if (value.startsWith("fix later")) return "later";
+  if (value.startsWith("owner to decide")) return "owner";
+  if (value.startsWith("accepted")) return "accepted";
+  return null;
+}
+
+/** Every `###` gap in KNOWN-GAPS.md, in file order. */
+export function parseGaps(text: string): SpecGap[] {
+  const gaps: SpecGap[] = [];
+  let open: SpecGap | null = null;
+  for (const { line, at } of visibleLines(text)) {
+    const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (heading) {
+      open = null;
+      if ((heading[1] ?? "").length !== 3) continue;
+      const raw = clean(heading[2] ?? "");
+      const colon = raw.indexOf(":");
+      const head = colon >= 0 ? raw.slice(0, colon) : raw;
+      const specs = specIds(head);
+      if (specs.length === 0) continue;
+      const ref = ITEM_ID.exec(head)?.[0]?.toUpperCase() ?? null;
+      open = { at, heading: raw, specs, ref, title: colon >= 0 ? clean(raw.slice(colon + 1)) : clean(head.replace(SPEC_ID, "").replace(ITEM_ID, "")), says: null, does: null, file: null, line: null, foundBy: null, decision: null, decisionText: null };
+      gaps.push(open);
+      continue;
+    }
+    if (!open) continue;
+    const bullet = BULLET.exec(line);
+    if (!bullet) continue;
+    const key = label(bullet[1] ?? "");
+    const value = clean(bullet[2] ?? "");
+    if (key === "spec says") open.says = value || null;
+    else if (key === "code does") {
+      const where = /`([^`]+?):(\d+)(?:[-–]\d+)?`/.exec(value);
+      if (where) {
+        open.file = where[1] ?? null;
+        open.line = Number(where[2]);
+      } else {
+        const bare = /`([^`\s]+\.[A-Za-z0-9]+)`/.exec(value);
+        if (bare) open.file = bare[1] ?? null;
+      }
+      open.does = clean(value.replace(/\(?\s*`[^`]+`\s*\)?\s*$/, "")) || value || null;
+    } else if (key === "found by") open.foundBy = value || null;
+    else if (key === "decision") {
+      open.decisionText = value || null;
+      open.decision = readDecision(value);
+    }
+  }
+  return gaps;
+}
+
+export function decisionText(decision: GapDecision, date: string): string {
+  if (decision === "later") return "fix later";
+  if (decision === "owner") return "owner to decide";
+  return `accepted by owner ${date}`;
+}
+
+/**
+ * Sets the Decision line of the gap whose heading is at `at` and still reads `heading`. Adds the
+ * line after the gap's last bullet when it has none. Null when the gap moved or is gone.
+ */
+export function setGapDecision(text: string, at: number, heading: string, decision: GapDecision, date: string): string | null {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  const found = /^###\s+(.+?)\s*#*\s*$/.exec(lines[at] ?? "");
+  if (!found || clean(found[1] ?? "") !== clean(heading)) return null;
+  const value = decisionText(decision, date);
+  let last = at;
+  for (let i = at + 1; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (/^#{1,3}\s/.test(line)) break;
+    const bullet = BULLET.exec(line);
+    if (!bullet) continue;
+    last = i;
+    if (label(bullet[1] ?? "") === "decision") {
+      const prefix = /^(\s*[-*+]\s+(?:\*\*|__).+?(?:\*\*|__)\s*:?\s*)/.exec(line)?.[1] ?? "- **Decision:** ";
+      lines[i] = `${prefix}${value}`;
+      return lines.join(eol);
+    }
+  }
+  lines.splice(last + 1, 0, `- **Decision:** ${value}`);
+  return lines.join(eol);
+}
+
+/** Every `##` entry in CHANGELOG.md, in file order. */
+export function parseChangelog(text: string): SpecChange[] {
+  const out: SpecChange[] = [];
+  let open: SpecChange | null = null;
+  for (const { line } of visibleLines(text)) {
+    const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (heading) {
+      open = null;
+      if ((heading[1] ?? "").length !== 2) continue;
+      const raw = clean(heading[2] ?? "");
+      const match = /^(\d{4}-\d{2}-\d{2})\s*(?:[—–-]+|:)?\s*(.*)$/.exec(raw);
+      if (!match) continue;
+      const rest = match[2] ?? "";
+      const colon = rest.indexOf(":");
+      const head = colon >= 0 ? rest.slice(0, colon) : "";
+      const specs = specIds(head);
+      open = { date: match[1] ?? "", specs, summary: clean(specs.length > 0 ? rest.slice(colon + 1) : rest), affected: [], before: null, after: null, why: null, decidedBy: null };
+      out.push(open);
+      continue;
+    }
+    if (!open) continue;
+    const bullet = BULLET.exec(line);
+    if (!bullet) continue;
+    const key = label(bullet[1] ?? "");
+    const value = clean(bullet[2] ?? "");
+    if (key === "affected") open.affected = value.split(/\s*[,;]\s*/).filter(Boolean);
+    else if (key.startsWith("before")) {
+      const split = /\s+(?:→|->|=>)\s+/.exec(value);
+      if (split) {
+        open.before = value.slice(0, split.index).trim() || null;
+        open.after = value.slice(split.index + split[0].length).trim() || null;
+      } else open.after = value || null;
+    } else if (key === "why") open.why = value || null;
+    else if (key === "decided by") open.decidedBy = value || null;
+  }
+  return out;
+}
+
+/** Entries about a spec: its id is named in the heading. */
+export function forSpec<T extends { specs: string[] }>(items: readonly T[], ids: readonly string[]): T[] {
+  const wanted = new Set(ids.map((id) => id.toUpperCase()));
+  return items.filter((item) => item.specs.some((id) => wanted.has(id)));
+}
+
+/** The spec ids a spec answers to: `id:` in the front matter, and the file's own id. */
+export function specNames(spec: Pick<SpecEntry, "id" | "meta">): string[] {
+  return [...new Set([spec.meta.specId, spec.id].filter((id): id is string => Boolean(id)).map((id) => id.toUpperCase()))];
+}
+
+export interface ChangeInput {
+  date: string;
+  specs: string[];
+  summary: string;
+  affected: string[];
+  before: string;
+  after: string;
+  why: string;
+  decidedBy: string;
+}
+
+function oneLine(text: string): string {
+  return clean(text).replace(/^#+\s*/, "");
+}
+
+export function formatChange(entry: ChangeInput): string {
+  return [
+    `## ${entry.date} — ${entry.specs.join(", ")}: ${oneLine(entry.summary)}`,
+    "",
+    `- **Affected:** ${entry.affected.length > 0 ? entry.affected.map(oneLine).join(", ") : "see the spec"}`,
+    `- **Before → after:** ${oneLine(entry.before) || "—"} → ${oneLine(entry.after) || "—"}`,
+    `- **Why:** ${oneLine(entry.why)}`,
+    `- **Decided by:** ${oneLine(entry.decidedBy)}`,
+  ].join("\n");
+}
+
+/** Puts the entry above the newest one, so the file reads newest first. Starts the file when empty. */
+export function addChange(text: string, block: string): string {
+  if (text.trim() === "") return `# Changelog\n\n${block}\n`;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  const first = visibleLines(text).find(({ line }) => /^##\s+\d{4}-\d{2}-\d{2}/.test(line));
+  const body = block.split("\n");
+  if (!first) {
+    while (lines.length > 0 && (lines[lines.length - 1] ?? "").trim() === "") lines.pop();
+    return [...lines, "", ...body, ""].join(eol);
+  }
+  lines.splice(first.at, 0, ...body, "");
+  return lines.join(eol);
+}
+
+/**
+ * The spec agent's own entry: a ```changelog block in its message, in the owner's format without
+ * the date and Decided by (Mission Control adds those). Null when the agent didn't write one.
+ */
+export function readAgentChange(note: string): { summary: string; affected: string[]; before: string; after: string; why: string } | null {
+  const fence = /(^|\n)(`{3,}|~{3,})changelog[^\n]*\n([\s\S]*?)\n\2[ \t]*(?=\n|$)/.exec(note);
+  if (!fence) return null;
+  const parsed = parseChangelog(`## 2000-01-01 — SPEC-X: ${summaryLine(fence[3] ?? "")}\n${fence[3] ?? ""}`)[0];
+  if (!parsed || !parsed.summary) return null;
+  return { summary: parsed.summary, affected: parsed.affected, before: parsed.before ?? "", after: parsed.after ?? "", why: parsed.why ?? "" };
+}
+
+function summaryLine(block: string): string {
+  for (const line of block.split("\n")) {
+    const match = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?summary(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*(.+)$/i.exec(line);
+    if (match) return clean(match[1] ?? "");
+  }
+  const first = block.split("\n").map((line) => line.trim()).find((line) => line && !BULLET.test(line));
+  return clean((first ?? "").replace(/^#+\s*/, ""));
+}
+
+/** The note without its ```changelog block, for the proposal's text. */
+export function withoutChangeBlock(note: string): string {
+  return note.replace(/(^|\n)(`{3,}|~{3,})changelog[^\n]*\n[\s\S]*?\n\2[ \t]*(?=\n|$)/, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Contracts
+// ---------------------------------------------------------------------------------------------
+
+const METHODS = ["get", "post", "put", "patch", "delete", "head", "options"];
+const INLINE_OP = /\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\/[^\s`|)"'<>]*)/g;
+
+export interface ParsedContract {
+  ops: ContractOp[];
+  sections: { title: string; line: number }[];
+}
+
+function idsIn(text: string): string[] {
+  return [...new Set((text.match(/\b(?:US|FR|AC|UI)-\d+\b/gi) ?? []).map((id) => id.toUpperCase()))];
+}
+
+function openApiFromObject(doc: unknown): ParsedContract | null {
+  if (!doc || typeof doc !== "object") return null;
+  const paths = (doc as { paths?: unknown }).paths;
+  if (!paths || typeof paths !== "object") return null;
+  const ops: ContractOp[] = [];
+  for (const [route, item] of Object.entries(paths as Record<string, unknown>)) {
+    if (!item || typeof item !== "object") continue;
+    for (const [method, op] of Object.entries(item as Record<string, unknown>)) {
+      if (!METHODS.includes(method.toLowerCase())) continue;
+      const fields = (op ?? {}) as { summary?: unknown; operationId?: unknown };
+      const summary = typeof fields.summary === "string" ? fields.summary : typeof fields.operationId === "string" ? fields.operationId : null;
+      ops.push({ method: method.toUpperCase(), path: route, summary, line: 1, uses: idsIn(JSON.stringify(op ?? {})) });
+    }
+  }
+  const schemas = (doc as { components?: { schemas?: unknown } }).components?.schemas;
+  const sections = schemas && typeof schemas === "object" ? Object.keys(schemas).map((title) => ({ title, line: 1 })) : [];
+  return { ops, sections };
+}
+
+function indentOf(line: string): number {
+  return /^ */.exec(line)?.[0].length ?? 0;
+}
+
+function yamlKey(line: string): string | null {
+  const match = /^\s*(?:"([^"]+)"|'([^']+)'|([^\s:#][^:#]*?))\s*:(?:\s|$)/.exec(line);
+  return match ? (match[1] ?? match[2] ?? match[3] ?? "").trim() : null;
+}
+
+/** OpenAPI in YAML, read by indentation: `paths:` → `/route:` → `get:` → `summary:`. */
+function openApiYaml(text: string): ParsedContract | null {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^paths\s*:\s*$/.test(line));
+  if (start < 0) return null;
+  const ops: ContractOp[] = [];
+  let routeIndent = -1;
+  let route: string | null = null;
+  let current: ContractOp | null = null;
+  let opIndent = -1;
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (line.trim() === "" || line.trim().startsWith("#")) continue;
+    const indent = indentOf(line);
+    if (indent === 0) break;
+    const key = yamlKey(line);
+    if (routeIndent < 0 && key?.startsWith("/")) routeIndent = indent;
+    if (indent === routeIndent && key?.startsWith("/")) {
+      route = key;
+      current = null;
+      continue;
+    }
+    if (route && indent > routeIndent && key && METHODS.includes(key.toLowerCase()) && (current === null || indent <= opIndent)) {
+      opIndent = indent;
+      current = { method: key.toUpperCase(), path: route, summary: null, line: i + 1, uses: [] };
+      ops.push(current);
+      continue;
+    }
+    if (current && indent > opIndent) {
+      const summary = /^\s*summary\s*:\s*(.+)$/.exec(line);
+      if (summary && current.summary === null) current.summary = (summary[1] ?? "").replace(/^["']|["']$/g, "").trim();
+      for (const id of idsIn(line)) if (!current.uses.includes(id)) current.uses.push(id);
+    }
+  }
+  const sections: { title: string; line: number }[] = [];
+  const components = lines.findIndex((line) => /^components\s*:\s*$/.test(line));
+  if (components >= 0) {
+    const schemas = lines.findIndex((line, index) => index > components && /^\s+schemas\s*:\s*$/.test(line));
+    if (schemas >= 0) {
+      const base = indentOf(lines[schemas] ?? "");
+      let nameIndent = -1;
+      for (let i = schemas + 1; i < lines.length; i++) {
+        const line = lines[i] ?? "";
+        if (line.trim() === "" || line.trim().startsWith("#")) continue;
+        const indent = indentOf(line);
+        if (indent <= base) break;
+        if (nameIndent < 0) nameIndent = indent;
+        const key = yamlKey(line);
+        if (indent === nameIndent && key) sections.push({ title: key, line: i + 1 });
+      }
+    }
+  }
+  return { ops, sections };
+}
+
+/** Markdown or any text: `METHOD /path` mentions are calls, headings are sections. */
+function textContract(text: string): ParsedContract {
+  const ops: ContractOp[] = [];
+  const sections: { title: string; line: number }[] = [];
+  const lines = text.split(/\r?\n/);
+  let heading: string | null = null;
+  lines.forEach((line, index) => {
+    const head = /^(#{1,4})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (head) {
+      heading = clean((head[2] ?? "").replace(/`/g, ""));
+      sections.push({ title: heading, line: index + 1 });
+    }
+    for (const match of line.matchAll(INLINE_OP)) {
+      const method = (match[1] ?? "").toUpperCase();
+      const route = (match[2] ?? "").replace(/[.,;:]+$/, "");
+      if (ops.some((op) => op.method === method && op.path === route)) continue;
+      const summary = head ? null : heading;
+      ops.push({ method, path: route, summary: summary && !summary.includes(route) ? summary : null, line: index + 1, uses: idsIn(line) });
+    }
+  });
+  return { ops, sections: ops.length > 0 ? sections.filter((section) => !/\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\//.test(section.title)) : sections };
+}
+
+export function parseContract(text: string, file: string): ParsedContract {
+  const ext = file.toLowerCase().split(".").pop() ?? "";
+  if (ext === "json") {
+    try {
+      const parsed = openApiFromObject(JSON.parse(text));
+      if (parsed) return parsed;
+    } catch {
+      // Not JSON after all: read it as text.
+    }
+  }
+  if (ext === "yaml" || ext === "yml") {
+    const parsed = openApiYaml(text);
+    if (parsed) return parsed;
+  }
+  return textContract(text);
+}
+
+/** "/labels/{id}" and "/labels/:id" read the same. */
+export function routeKey(route: string): string {
+  return route.replace(/\{[^}]+\}|:[A-Za-z_][A-Za-z0-9_]*/g, ":").replace(/\?.*$/, "").replace(/\/+$/, "").toLowerCase();
+}
+
+/** Adds to each call the spec's US, FR and AC ids whose text names it. */
+export function linkOps(ops: readonly ContractOp[], spec: Pick<SpecEntry, "stories" | "storyIds" | "storyBodies" | "requirements" | "acceptance" | "acceptIds">): ContractOp[] {
+  const texts: { id: string; text: string }[] = [];
+  spec.storyIds.forEach((id, index) => id && texts.push({ id, text: `${spec.stories[index] ?? ""} ${spec.storyBodies[index] ?? ""}` }));
+  for (const fr of spec.requirements) texts.push({ id: fr.id, text: `${fr.title} ${fr.text ?? ""}` });
+  spec.acceptIds.forEach((id, index) => id && texts.push({ id, text: spec.acceptance[index] ?? "" }));
+  const mentions = texts.map(({ id, text }) => ({ id, routes: [...text.matchAll(INLINE_OP)].map((match) => `${(match[1] ?? "").toUpperCase()} ${routeKey((match[2] ?? "").replace(/[.,;:]+$/, ""))}`), bare: [...text.matchAll(/(?:^|[\s`(])(\/[A-Za-z0-9_\-/{}:.?=]+)/g)].map((match) => routeKey((match[1] ?? "").replace(/[.,;:]+$/, ""))) }));
+  return ops.map((op) => {
+    const key = routeKey(op.path);
+    const uses = new Set(op.uses);
+    for (const mention of mentions) {
+      if (mention.routes.includes(`${op.method} ${key}`) || (key.length > 1 && mention.routes.length === 0 && mention.bare.includes(key))) uses.add(mention.id);
+    }
+    return { ...op, uses: [...uses].sort(sortIds) };
+  });
+}
+
+const ID_ORDER = ["US", "FR", "AC", "UI"];
+export function sortIds(a: string, b: string): number {
+  const [ka = "", na = "0"] = a.split("-");
+  const [kb = "", nb = "0"] = b.split("-");
+  const order = ID_ORDER.indexOf(ka) - ID_ORDER.indexOf(kb);
+  return order !== 0 ? order : Number(na) - Number(nb);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Design
+// ---------------------------------------------------------------------------------------------
+
+const IMAGE = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
+
+export function designKind(file: string): DesignFrame["kind"] {
+  const ext = file.toLowerCase().split(".").pop() ?? "";
+  if (IMAGE.includes(ext)) return "image";
+  if (ext === "html" || ext === "htm") return "html";
+  return "other";
+}
+
+/** Which UI block a design file draws: `ui-01` in its name, else the block that names the file. */
+export function designFor(file: string, surfaces: readonly { id: string; text: string | null; title: string }[]): string | null {
+  const base = file.split("/").pop() ?? file;
+  const inName = /(?:^|[^a-z0-9])ui[-_]?(\d{1,3})(?![0-9])/i.exec(base);
+  if (inName) {
+    const id = `UI-${(inName[1] ?? "").padStart(2, "0")}`;
+    const known = surfaces.find((surface) => surface.id.toUpperCase() === id);
+    if (known) return known.id;
+  }
+  const named = surfaces.find((surface) => `${surface.title} ${surface.text ?? ""}`.includes(base));
+  return named?.id ?? (inName ? `UI-${(inName[1] ?? "").padStart(2, "0")}` : null);
+}
+
+/** The date in approved_by ("owner, 2026-12-02"). */
+export function approvedOn(approvedBy: string | null): string | null {
+  return /\b(\d{4}-\d{2}-\d{2})\b/.exec(approvedBy ?? "")?.[1] ?? null;
+}
