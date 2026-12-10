@@ -19,7 +19,7 @@ import type { SpecsService } from "./specs";
 import {
   addChange,
   approvedOn,
-  designFor,
+  designSources,
   designKind,
   forSpec,
   formatChange,
@@ -75,6 +75,17 @@ async function resolveIn(projectPath: string, relative: string): Promise<{ file:
   } catch {
     return inside(root, target) ? { file: target, exists: false } : null;
   }
+}
+
+/** The first of `tries` that exists inside the project, or the first that would be inside it. */
+async function firstIn(projectPath: string, tries: readonly string[]): Promise<{ relative: string; exists: boolean } | null> {
+  let fallback: { relative: string; exists: boolean } | null = null;
+  for (const relative of tries) {
+    const where = await resolveIn(projectPath, relative).catch(() => null);
+    if (where?.exists) return { relative, exists: true };
+    if (where && !fallback) fallback = { relative, exists: false };
+  }
+  return fallback;
 }
 
 async function readSmall(file: string, max = MAX_TEXT): Promise<{ text: string; editedAt: number } | null> {
@@ -188,9 +199,10 @@ export function createLinked(deps: { specs: SpecsService; log: PluginLogger }): 
           workspaceFor(api, projectPath),
         ]);
         const design = await Promise.all(
-          spec.meta.design.slice(0, 24).map(async (relative) => {
-            const where = await resolveIn(projectPath, relative).catch(() => null);
-            return { path: relative, name: relative.split("/").pop() ?? relative, kind: designKind(relative), ui: designFor(relative, spec.surfaces), exists: Boolean(where?.exists) };
+          designSources(spec).map(async (source) => {
+            const found = await firstIn(projectPath, source.tries);
+            const relative = found?.relative ?? source.tries[0] ?? source.ref;
+            return { path: relative, name: relative.split("/").pop() ?? relative, kind: designKind(relative), ui: source.ui, exists: Boolean(found?.exists) };
           }),
         );
         const changelog = forSpec(logText ? parseChangelog(logText.text) : [], names).sort((a, b) => b.date.localeCompare(a.date));
@@ -220,7 +232,8 @@ export function createLinked(deps: { specs: SpecsService; log: PluginLogger }): 
     async designFile(key, relative) {
       const found = specs.find(key);
       if (!found) return { ok: false, message: "That spec is not on this host any more.", dataUrl: null, html: null };
-      if (!found.spec.meta.design.includes(relative)) return { ok: false, message: "That file is not in the spec's design list.", dataUrl: null, html: null };
+      // Only a file the spec itself names: its design list or a path in one of its UI blocks.
+      if (!designSources(found.spec).some((source) => source.tries.includes(relative))) return { ok: false, message: "That file is not one the spec names.", dataUrl: null, html: null };
       const where = await resolveIn(found.projectPath, relative).catch(() => null);
       if (!where?.exists) return { ok: false, message: "The design file is missing.", dataUrl: null, html: null };
       try {

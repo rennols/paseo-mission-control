@@ -437,6 +437,42 @@ export function designKind(file: string): DesignFrame["kind"] {
   return "other";
 }
 
+/**
+ * Where to look for each design file: the front matter's `design:` list (project-relative), then
+ * every image or HTML path a UI block names. A block's path is tried next to the spec file first
+ * (how Markdown links resolve), then from the project root. `ui` is the block that named it.
+ * Paths that climb out of the folder they start in are kept as written; the server's resolver
+ * refuses anything that ends up outside the project.
+ */
+export function designSources(spec: Pick<SpecEntry, "path" | "meta" | "surfaces">): { ref: string; ui: string | null; tries: string[] }[] {
+  const out: { ref: string; ui: string | null; tries: string[] }[] = [];
+  const dir = spec.path.includes("/") ? spec.path.slice(0, spec.path.lastIndexOf("/")) : "";
+  const norm = (value: string) => {
+    const parts: string[] = [];
+    for (const part of value.replace(/\\/g, "/").split("/")) {
+      if (part === "" || part === ".") continue;
+      if (part === "..") {
+        if (parts.length === 0) return null;
+        parts.pop();
+      } else parts.push(part);
+    }
+    return parts.join("/") || null;
+  };
+  const push = (ref: string, ui: string | null, tries: (string | null)[]) => {
+    const clean = [...new Set(tries.filter((entry): entry is string => Boolean(entry)))];
+    if (clean.length === 0 || out.some((entry) => entry.tries.some((tried) => clean.includes(tried)))) return;
+    out.push({ ref, ui, tries: clean });
+  };
+  for (const relative of spec.meta.design) push(relative, designFor(relative, spec.surfaces), [norm(relative)]);
+  for (const surface of spec.surfaces) {
+    for (const ref of surface.files ?? []) {
+      const rooted = ref.startsWith("/");
+      push(ref, surface.id, rooted ? [norm(ref)] : [norm(`${dir}/${ref}`), norm(ref)]);
+    }
+  }
+  return out.slice(0, 24);
+}
+
 /** Which UI block a design file draws: `ui-01` in its name, else the block that names the file. */
 export function designFor(file: string, surfaces: readonly { id: string; text: string | null; title: string }[]): string | null {
   const base = file.split("/").pop() ?? file;

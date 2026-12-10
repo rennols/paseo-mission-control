@@ -161,7 +161,8 @@ export const SpecEntrySchema = z.object({
   /** `### FR-01: name` blocks with their `Serves:` line. */
   requirements: z.array(z.object({ id: z.string(), title: z.string(), serves: z.array(z.string()), text: z.string().nullable() })).default([]),
   /** `### UI-01: name` blocks under UI Design. `mockup` is false while the block says "No mockup yet". */
-  surfaces: z.array(z.object({ id: z.string(), title: z.string(), text: z.string().nullable(), mockup: z.boolean() })).default([]),
+  /** UI-NN blocks. `files`: image or HTML paths the block names (links, code spans, bare paths), as written. */
+  surfaces: z.array(z.object({ id: z.string(), title: z.string(), text: z.string().nullable(), mockup: z.boolean(), files: z.array(z.string()).default([]) })).default([]),
   /** Other sections worth reading as written: scope, data and integration, risks. Comments removed. */
   extras: z.array(z.object({ title: z.string(), lines: z.array(z.string()) })).default([]),
   /** Template front matter. Null when the file doesn't say. */
