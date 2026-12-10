@@ -1,7 +1,7 @@
 /**
- * The spec page's parts: a strip of six tiles under the title (Stories, Acceptance, Contract,
- * Design, Known gaps, Changelog), and a view for each. What a spec links to comes from
- * `specs.linked` when the page opens and again after a write; nothing here polls.
+ * The spec page's parts under the tabs (Stories, Acceptance, Contract, Design, Known gaps,
+ * Changelog). What a spec links to comes from `specs.linked` when the page opens and again after a
+ * write; nothing here polls.
  *
  * Writes only through clicks: a gap's decision (KNOWN-GAPS.md's Decision line), and asks to the
  * spec agent, whose answer comes back as a proposal you accept or discard.
@@ -13,8 +13,6 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import {
-  GAP_DECISIONS,
-  GAP_DECISION_LABEL,
   specAsk,
   specDesignFile,
   specGapDecide,
@@ -25,21 +23,12 @@ import {
   type SpecLinked,
 } from "../shared/specs";
 import { FONT, LineIcon, MONO, tint } from "./parts";
-import { partTiles, orphanAccept, readyChecks, traceRows, contractChanged, type Part, type PartState } from "./spec-linked-model";
+import { orphanAccept, traceRows, contractChanged, type Part, type PartState, type TraceRow } from "./spec-linked-model";
 import { IdChip, StoryText, TextButton, useAction } from "./spec-parts";
+import { DecideMark } from "./spec-header";
 
-type Colors = PluginTheme["colors"];
 type IconName = Parameters<typeof LineIcon>[0]["name"];
 
-const PART_ICON: Record<Part, IconName> = {
-  doc: "file-text",
-  stories: "user-round",
-  acceptance: "square-check",
-  contract: "code-xml",
-  design: "panels-top-left",
-  gaps: "triangle-alert",
-  changelog: "history",
-};
 
 /** The open spec's links, read on open, when the file changes and after each write. */
 export function useLinked(spec: SpecEntry): { linked: SpecLinked | null; error: string | null; reload: () => void } {
@@ -99,97 +88,11 @@ export function StateMark({ theme, state, size = 14 }: { theme: PluginTheme; sta
 }
 
 /** A gap's decision as a shape: diamond to decide, ring for later, tick when accepted. */
-function DecisionMark({ theme, decision }: { theme: PluginTheme; decision: GapDecision | null }) {
+function DecisionMark({ theme, decision, size = 15 }: { theme: PluginTheme; decision: GapDecision | null; size?: number }) {
   const c = theme.colors;
-  if (decision === "accepted") return <StateMark theme={theme} state="ok" size={15} />;
-  if (decision === "later") return <View accessible accessibilityLabel="fix later" style={{ width: 14, height: 14, borderRadius: 7, borderWidth: 2, borderColor: c.foregroundMuted }} />;
-  return (
-    <View accessible accessibilityLabel="owner to decide" style={{ width: 15, height: 15, alignItems: "center", justifyContent: "center" }}>
-      <View style={{ width: 10, height: 10, backgroundColor: c.statusWarning, transform: [{ rotate: "45deg" }] }} />
-    </View>
-  );
-}
-
-function Squares({ theme, values }: { theme: PluginTheme; values: boolean[] }) {
-  const c = theme.colors;
-  if (values.length === 0) return null;
-  return (
-    <View style={{ flexDirection: "row", gap: 3 }}>
-      {values.map((on, index) => (
-        <View key={index} style={{ width: 9, height: 9, borderRadius: 2.5, backgroundColor: on ? c.statusSuccess : "transparent", borderWidth: on ? 0 : 1.5, borderColor: c.border }} />
-      ))}
-    </View>
-  );
-}
-
-/** Spec, then the six parts. On a narrow pane the strip scrolls sideways. */
-export function PartStrip({ theme, spec, linked, part, onPart, compact }: { theme: PluginTheme; spec: SpecEntry; linked: SpecLinked | null; part: Part; onPart: (part: Part) => void; compact: boolean }) {
-  const c = theme.colors;
-  const tiles = partTiles(spec, linked);
-  const tile = (key: Part, label: string, value: ReactNode, detail: string, state: PartState | null, squares: boolean[]) => {
-    const on = part === key;
-    return (
-      <Pressable
-        key={key}
-        accessibilityRole="tab"
-        accessibilityState={{ selected: on }}
-        accessibilityLabel={`${label}${detail ? `, ${detail}` : ""}`}
-        onPress={() => onPart(on && key !== "doc" ? "doc" : key)}
-        style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({
-          flex: compact ? undefined : key === "doc" ? 0.7 : 1,
-          minWidth: compact ? 128 : 0,
-          paddingHorizontal: 12,
-          paddingTop: 10,
-          paddingBottom: 11,
-          gap: 6,
-          borderBottomWidth: 2,
-          borderBottomColor: on ? c.foreground : "transparent",
-          backgroundColor: hovered && !on ? tint(c.foreground, 0.03) : "transparent",
-        })}
-      >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-          <LineIcon name={PART_ICON[key]} size={14} color={on ? c.foreground : c.foregroundMuted} />
-          <Text numberOfLines={1} style={{ flex: 1, color: on ? c.foreground : c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>
-            {label}
-          </Text>
-          {state ? <StateMark theme={theme} state={state} size={13} /> : null}
-        </View>
-        <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
-          {value}
-          {detail ? (
-            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: FONT.meta }}>
-              {detail}
-            </Text>
-          ) : null}
-        </View>
-        <Squares theme={theme} values={squares} />
-      </Pressable>
-    );
-  };
-  const big = (text: string) => <Text style={{ color: c.foreground, fontSize: 19, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{text}</Text>;
-  const items = [tile("doc", "Spec", big("¶"), "the whole file", null, []), ...tiles.map((t) => tile(t.key, t.label, big(t.value), t.detail, t.state, t.squares))];
-  const row = <View accessibilityRole="tablist" style={{ flexDirection: "row", borderBottomWidth: 1, borderBottomColor: c.border }}>{items}</View>;
-  return compact ? (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }}>
-      {row}
-    </ScrollView>
-  ) : (
-    row
-  );
-}
-
-function Label({ theme, icon, title, count, right }: { theme: PluginTheme; icon: IconName; title: string; count?: number; right?: ReactNode }) {
-  const c = theme.colors;
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 30 }}>
-      <LineIcon name={icon} size={15} color={c.foreground} />
-      <Text accessibilityRole="header" style={{ color: c.foreground, fontSize: 15, fontWeight: "700" }}>
-        {title}
-      </Text>
-      {count !== undefined ? <Text style={{ color: c.foregroundMuted, fontSize: 14, fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
-      {right ? <View style={{ marginLeft: "auto", flexDirection: "row", gap: 8, alignItems: "center" }}>{right}</View> : null}
-    </View>
-  );
+  if (decision === "accepted") return <StateMark theme={theme} state="ok" size={size} />;
+  if (decision === "later") return <View accessible accessibilityLabel="fix later" style={{ width: size - 1, height: size - 1, borderRadius: size, borderWidth: 2, borderColor: c.foregroundMuted }} />;
+  return <DecideMark color={c.statusWarning} size={size} />;
 }
 
 function Empty({ theme, icon, children }: { theme: PluginTheme; icon: IconName; children: ReactNode }) {
@@ -260,134 +163,153 @@ function FileLink({ theme, open, path, line, label }: { theme: PluginTheme; open
 // Stories: the trace
 // ---------------------------------------------------------------------------------------------
 
-function ReadyBar({ theme, spec, linked, onPart, compact }: { theme: PluginTheme; spec: SpecEntry; linked: SpecLinked | null; onPart: (part: Part) => void; compact: boolean }) {
+/** An acceptance id as a chip; a gap on it adds its decision shape, an orphan a triangle. */
+function AcChip({ theme, id, gap, orphan = false }: { theme: PluginTheme; id: string; gap: SpecGap | null; orphan?: boolean }) {
   const c = theme.colors;
-  const ask = useRpc(specAsk);
-  const { busy, run } = useAction();
-  const checks = readyChecks(spec, linked);
-  const open = checks.filter((check) => check.state !== "ok").length;
+  const open = gap !== null && (gap.decision === "owner" || gap.decision === null);
+  const warn = open || orphan;
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 16, rowGap: 8, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0 }}>
-      <Text style={{ color: c.foreground, fontSize: FONT.body, fontWeight: "700" }}>Ready to build</Text>
-      {checks.map((check) => (
-        <Pressable key={check.label} accessibilityRole="link" onPress={() => onPart(check.key)} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <StateMark theme={theme} state={check.state} size={13} />
-          <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>{check.label}</Text>
-        </Pressable>
-      ))}
-      {open > 0 && !compact ? <View style={{ flex: 1 }} /> : null}
-      {open > 0 ? (
-        <TextButton
-          theme={theme}
-          icon="message-square"
-          label="Ask the spec agent to close gaps"
-          disabled={busy !== null}
-          onPress={() => void run("gaps", async () => {
-            const result = await ask({ key: spec.key, ask: "gaps" });
-            return result.ok ? { ok: true, message: "Asked the spec agent. Its proposal shows beside the spec, not saved until you accept." } : result;
-          })}
-        />
-      ) : null}
+    <View
+      accessible
+      accessibilityLabel={`${id}${open ? ", gap to decide" : gap ? `, gap ${gap.decisionText ?? ""}` : ""}${orphan ? ", serves no story" : ""}`}
+      style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 24, paddingHorizontal: 8, borderRadius: 12, borderWidth: 1, borderColor: warn ? c.statusWarning : c.border, backgroundColor: c.surface0 }}
+    >
+      {open ? <DecideMark color={c.statusWarning} size={10} /> : orphan ? <LineIcon name="triangle-alert" size={11} color={c.statusWarning} /> : gap ? <DecisionMark theme={theme} decision={gap.decision} size={10} /> : null}
+      <Text style={{ color: warn ? c.statusWarning : c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{id}</Text>
     </View>
   );
 }
 
-function TraceView({ theme, spec, linked, onPart, compact }: { theme: PluginTheme; spec: SpecEntry; linked: SpecLinked | null; onPart: (part: Part) => void; compact: boolean }) {
+const ARROW_W = 34;
+const COL = { accept: 160, calls: 190, ui: 124 } as const;
+
+/** Each story read left to right: the story, the criteria that prove it, the calls it makes, how it looks. */
+function TraceView({ theme, spec, linked, compact, narrow }: { theme: PluginTheme; spec: SpecEntry; linked: SpecLinked | null; compact: boolean; narrow: boolean }) {
   const c = theme.colors;
   const rows = traceRows(spec, linked);
   const orphans = orphanAccept(spec);
   const acId = (at: number) => spec.acceptIds[at] || `Line ${at + 1}`;
   if (rows.length === 0) return <Empty theme={theme} icon="user-round">This spec has no user stories yet. Add a User stories table, or ask the spec agent to write them.</Empty>;
-  const cellStyle = { paddingVertical: 12, borderTopWidth: 1, borderTopColor: c.border, flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 6, alignItems: "center" as const };
-  const head = (icon: IconName, title: string, width?: number) => (
-    <View style={{ width, flex: width ? undefined : 1, flexDirection: "row", alignItems: "center", gap: 6, paddingBottom: 8 }}>
-      <LineIcon name={icon} size={13} color={c.foregroundMuted} />
-      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{title}</Text>
-    </View>
-  );
-  const none = <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>–</Text>;
-  const acceptCell = (row: (typeof rows)[number]) => (row.accept.length > 0 ? row.accept.map((at) => <IdChip key={at} theme={theme} id={acId(at)} />) : <IdChip theme={theme} id="no acceptance" tone="warn" />);
-  const opsCell = (row: (typeof rows)[number]) =>
+  const gapFor = (row: TraceRow, ref: string) => row.gaps.find((gap) => gap.ref?.toUpperCase() === ref.toUpperCase()) ?? null;
+  const cellStyle = { paddingVertical: 14, borderTopWidth: 1, borderTopColor: c.border, flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 6, alignItems: "center" as const, minHeight: 64 };
+  const none = <Text style={{ color: c.border, fontSize: FONT.meta }}>–</Text>;
+  const acceptCell = (row: TraceRow) => (row.accept.length > 0 ? row.accept.map((at) => <AcChip key={at} theme={theme} id={acId(at)} gap={gapFor(row, acId(at))} />) : <IdChip theme={theme} id="no acceptance" tone="warn" />);
+  const opsCell = (row: TraceRow) =>
     row.ops.length > 0
       ? row.ops.map((op) => (
-          <View key={`${op.method} ${op.path}`} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-            <Text style={{ color: c.foreground, fontFamily: MONO, fontSize: 10, fontWeight: "700", paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4, backgroundColor: c.surface2 }}>{op.method}</Text>
+          <View key={`${op.method} ${op.path}`} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Text style={{ color: c.foreground, fontFamily: MONO, fontSize: 10, fontWeight: "700", paddingHorizontal: 5, paddingVertical: 2, borderRadius: 4, backgroundColor: c.surface2 }}>{op.method}</Text>
             <Mono theme={theme} muted>{op.path}</Mono>
           </View>
         ))
       : none;
-  const uiCell = (row: (typeof rows)[number]) =>
+  const uiCell = (row: TraceRow) =>
     row.ui.length > 0
       ? row.ui.map((ui) => (
-          <View key={ui.id} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <View style={{ width: 34, height: 22, borderRadius: 4, borderWidth: 1, borderStyle: ui.drawn ? "solid" : "dashed", borderColor: c.border, backgroundColor: ui.drawn ? c.surface2 : "transparent" }} />
-            <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{ui.id}</Text>
-          </View>
-        ))
-      : none;
-  const gapCell = (row: (typeof rows)[number]) =>
-    row.gaps.length > 0
-      ? row.gaps.map((gap) => (
-          <View key={gap.at} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-            <DecisionMark theme={theme} decision={gap.decision} />
-            <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{gap.ref}</Text>
-          </View>
-        ))
-      : none;
-  if (compact) {
-    return (
-      <View style={{ gap: 4 }}>
-        {rows.map((row) => (
-          <View key={row.index} style={{ ...cellStyle, flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-            <View style={{ flexDirection: "row", gap: 10 }}>
-              <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600", paddingTop: 2 }}>{row.id}</Text>
-              <View style={{ flex: 1 }}>
-                <StoryText theme={theme} text={row.text} size={13.5} />
-              </View>
+          <View key={ui.id} style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+            <View style={{ width: compact ? 34 : 48, height: compact ? 22 : 32, borderRadius: 5, borderWidth: 1, borderStyle: ui.drawn ? "solid" : "dashed", borderColor: c.border, backgroundColor: ui.drawn ? c.surface0 : "transparent", padding: 4, gap: 3 }}>
+              {ui.drawn ? (
+                <>
+                  <View style={{ height: 4, borderRadius: 2, backgroundColor: c.surface2 }} />
+                  <View style={{ flex: 1, flexDirection: "row", gap: 3 }}>
+                    <View style={{ flex: 1, borderRadius: 2, backgroundColor: c.surface2 }} />
+                    <View style={{ flex: 1, borderRadius: 2, backgroundColor: c.surface2 }} />
+                  </View>
+                </>
+              ) : null}
             </View>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{ui.id}</Text>
+            {!ui.drawn ? <LineIcon name="triangle-alert" size={12} color={c.statusWarning} /> : null}
+          </View>
+        ))
+      : none;
+  // Gaps on a story or requirement (not on a criterion) sit after the story text.
+  const storyGaps = (row: TraceRow) => row.gaps.filter((gap) => !row.accept.some((at) => acId(at).toUpperCase() === gap.ref?.toUpperCase()));
+  const storyCell = (row: TraceRow, size: number) => (
+    <>
+      <Text style={{ width: 46, color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600", paddingTop: 3 }}>{row.id}</Text>
+      <View style={{ flex: 1, gap: 6 }}>
+        <StoryText theme={theme} text={row.text} size={size} />
+        {storyGaps(row).length > 0 ? (
+          <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+            {storyGaps(row).map((gap) => (
+              <View key={gap.at} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <DecisionMark theme={theme} decision={gap.decision} size={11} />
+                <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11, fontWeight: "600" }}>{gap.ref}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
+    </>
+  );
+  if (compact || narrow) {
+    return (
+      <View>
+        {rows.map((row, at) => (
+          <View key={row.index} style={{ ...cellStyle, borderTopWidth: at === 0 ? 0 : 1, flexDirection: "column", alignItems: "stretch", gap: 9 }}>
+            <View style={{ flexDirection: "row", gap: 6 }}>{storyCell(row, 14)}</View>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center", paddingLeft: 52 }}>
               {acceptCell(row)}
               {row.ops.length > 0 ? opsCell(row) : null}
               {row.ui.length > 0 ? uiCell(row) : null}
-              {row.gaps.length > 0 ? gapCell(row) : null}
             </View>
           </View>
         ))}
+        {orphans.length > 0 ? (
+          <View style={{ ...cellStyle, gap: 8 }}>
+            <Text style={{ width: 46, color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5 }}>–</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 13.5 }}>No story</Text>
+            {orphans.map((at) => <AcChip key={at} theme={theme} id={acId(at)} gap={null} orphan />)}
+          </View>
+        ) : null}
       </View>
     );
   }
+  const head = (icon: IconName, title: string, width?: number) => (
+    <View style={{ width, flex: width ? undefined : 1, flexDirection: "row", alignItems: "center", gap: 6, paddingBottom: 10 }}>
+      <LineIcon name={icon} size={13} color={c.foregroundMuted} />
+      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{title}</Text>
+    </View>
+  );
+  const arrow = (key: string) => (
+    <View key={key} style={{ width: ARROW_W, alignItems: "center", justifyContent: "center", borderTopWidth: 1, borderTopColor: c.border }}>
+      <LineIcon name="arrow-right" size={14} color={c.border} />
+    </View>
+  );
+  const gapHead = <View style={{ width: ARROW_W }} />;
   return (
     <View>
-      <View style={{ flexDirection: "row", gap: 16 }}>
-        {head("user-round", "User story")}
-        {head("square-check", "Acceptance", 170)}
-        {head("code-xml", "Contract", 200)}
-        {head("panels-top-left", "Design", 120)}
-        {head("triangle-alert", "Gaps", 80)}
+      <View style={{ flexDirection: "row" }}>
+        {head("user-round", "Story")}
+        {gapHead}
+        {head("square-check", "Proven by", COL.accept)}
+        {gapHead}
+        {head("code-xml", "Calls", COL.calls)}
+        {gapHead}
+        {head("panels-top-left", "Looks like", COL.ui)}
       </View>
       {rows.map((row) => (
-        <View key={row.index} style={{ flexDirection: "row", gap: 16 }}>
-          <View style={{ ...cellStyle, flex: 1, flexWrap: "nowrap", alignItems: "flex-start", gap: 12 }}>
-            <Text style={{ width: 46, color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600", paddingTop: 2 }}>{row.id}</Text>
-            <View style={{ flex: 1 }}>
-              <StoryText theme={theme} text={row.text} size={13.5} />
-            </View>
-          </View>
-          <View style={{ ...cellStyle, width: 170 }}>{acceptCell(row)}</View>
-          <View style={{ ...cellStyle, width: 200 }}>{opsCell(row)}</View>
-          <View style={{ ...cellStyle, width: 120 }}>{uiCell(row)}</View>
-          <View style={{ ...cellStyle, width: 80 }}>{gapCell(row)}</View>
+        <View key={row.index} style={{ flexDirection: "row" }}>
+          <View style={{ ...cellStyle, flex: 1, flexWrap: "nowrap", alignItems: "flex-start", gap: 6, paddingRight: 12 }}>{storyCell(row, 14)}</View>
+          {arrow("a")}
+          <View style={{ ...cellStyle, width: COL.accept }}>{acceptCell(row)}</View>
+          {arrow("b")}
+          <View style={{ ...cellStyle, width: COL.calls }}>{opsCell(row)}</View>
+          {arrow("c")}
+          <View style={{ ...cellStyle, width: COL.ui }}>{uiCell(row)}</View>
         </View>
       ))}
       {orphans.length > 0 ? (
-        <View style={{ flexDirection: "row", gap: 16 }}>
-          <View style={{ ...cellStyle, flex: 1, gap: 12 }}>
+        <View style={{ flexDirection: "row" }}>
+          <View style={{ ...cellStyle, flex: 1, gap: 6 }}>
             <Text style={{ width: 46, color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5 }}>–</Text>
-            <Text style={{ color: c.foregroundMuted, fontSize: 13.5 }}>Serves no story</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>No story</Text>
           </View>
-          <View style={{ ...cellStyle, width: 170 + 200 + 120 + 80 + 48 }}>
+          <View style={{ width: ARROW_W, borderTopWidth: 1, borderTopColor: c.border }} />
+          <View style={{ ...cellStyle, width: COL.accept + COL.calls + COL.ui + ARROW_W * 2 }}>
             {orphans.map((at) => (
-              <IdChip key={at} theme={theme} id={acId(at)} tone="warn" />
+              <AcChip key={at} theme={theme} id={acId(at)} gap={null} orphan />
             ))}
           </View>
         </View>
@@ -610,46 +532,66 @@ function DesignView({ theme, spec, linked, open, compact }: { theme: PluginTheme
 // Known gaps
 // ---------------------------------------------------------------------------------------------
 
+const DECIDE_ORDER: GapDecision[] = ["later", "owner", "accepted"];
+const DECIDE_WORD: Record<GapDecision, string> = { later: "Fix later", owner: "Owner decides", accepted: "Accept" };
+
+/** A gap as a plain row: its mark, what the spec says against what the code does, and a 3-way switch. */
 function GapRow({ theme, spec, gap, linked, open, compact, onWrote }: { theme: PluginTheme; spec: SpecEntry; gap: SpecGap; linked: SpecLinked; open: FileOpen; compact: boolean; onWrote: () => void }) {
   const c = theme.colors;
   const decide = useRpc(specGapDecide);
   const { busy, run } = useAction();
-  const side = (title: string, extra: ReactNode, text: string | null) => (
-    <View style={{ flex: compact ? undefined : 1, gap: 4, padding: 10, borderRadius: 9, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0 }}>
+  const side = (icon: IconName, title: string, extra: ReactNode, text: string | null) => (
+    <View style={{ flex: compact ? undefined : 1, minWidth: 0, gap: 4 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <LineIcon name={icon} size={12} color={c.foregroundMuted} />
         <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600" }}>{title}</Text>
         {extra}
       </View>
-      <Text style={{ color: text ? c.foreground : c.foregroundMuted, fontSize: FONT.body, lineHeight: 19 }}>{text ?? "Not written"}</Text>
+      <Text style={{ color: text ? c.foreground : c.foregroundMuted, fontSize: 13.5, lineHeight: 20 }}>{text ?? "Not written"}</Text>
+    </View>
+  );
+  const current = gap.decision ?? "owner";
+  const segments = (
+    <View accessibilityRole="radiogroup" style={{ flexDirection: "row", gap: 2, padding: 3, borderRadius: 10, backgroundColor: c.surface2, alignSelf: compact ? "flex-start" : "center" }}>
+      {DECIDE_ORDER.map((decision) => {
+        const on = decision === current;
+        return (
+          <Pressable
+            key={decision}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: on, disabled: busy !== null }}
+            accessibilityLabel={DECIDE_WORD[decision]}
+            disabled={on || busy !== null}
+            onPress={() => void run(decision, () => decide({ key: spec.key, at: gap.at, heading: gap.heading, decision, editedAt: linked.gapsEditedAt })).then((ok) => ok && onWrote())}
+            style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 5, height: 28, paddingHorizontal: 10, borderRadius: 8, backgroundColor: on ? c.surface0 : hovered ? tint(c.foreground, 0.05) : "transparent", shadowColor: "#000", shadowOpacity: on ? 0.08 : 0, shadowRadius: 2, shadowOffset: { width: 0, height: 1 } })}
+          >
+            {on ? <LineIcon name="check" size={12} color={c.foreground} /> : null}
+            <Text style={{ color: on ? c.foreground : c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{DECIDE_WORD[decision]}</Text>
+          </Pressable>
+        );
+      })}
     </View>
   );
   return (
-    <View style={{ gap: 10, paddingVertical: 14, borderTopWidth: 1, borderTopColor: c.border }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 9, flexWrap: "wrap" }}>
+    <View style={{ flexDirection: "row", gap: 14, paddingVertical: 18, borderTopWidth: 1, borderTopColor: c.border }}>
+      <View style={{ paddingTop: 2 }}>
         <DecisionMark theme={theme} decision={gap.decision} />
-        {gap.ref ? <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{gap.ref}</Text> : null}
-        <Text style={{ flex: 1, minWidth: 140, color: c.foreground, fontSize: 14, fontWeight: "600" }}>{gap.title}</Text>
-        <View style={{ height: 24, paddingHorizontal: 9, borderRadius: 12, borderWidth: 1, borderColor: gap.decision === "owner" || gap.decision === null ? tint(c.statusWarning, 0.6) : c.border, justifyContent: "center" }}>
-          <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{gap.decisionText ?? "No decision"}</Text>
+      </View>
+      <View style={{ flex: 1, minWidth: 0, gap: 10 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {gap.ref ? <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{gap.ref}</Text> : null}
+          <Text style={{ flexShrink: 1, color: c.foreground, fontSize: 14.5, fontWeight: "650" as never }}>{gap.title}</Text>
         </View>
-      </View>
-      <View style={{ flexDirection: compact ? "column" : "row", gap: 10, alignItems: compact ? "stretch" : "center" }}>
-        {side("Spec says", null, gap.says)}
-        {compact ? null : <Text style={{ color: c.foregroundMuted, fontSize: 15, fontWeight: "700" }}>≠</Text>}
-        {side("Code does", gap.file ? <FileLink theme={theme} open={open} path={gap.file} line={gap.line} /> : null, gap.does)}
-      </View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <Text style={{ flex: 1, minWidth: 120, color: c.foregroundMuted, fontSize: FONT.meta }}>{gap.foundBy ? `Found by ${gap.foundBy}` : ""}</Text>
-        {GAP_DECISIONS.filter((decision) => decision !== gap.decision).map((decision) => (
-          <TextButton
-            key={decision}
-            theme={theme}
-            label={decision === "accepted" ? "Accept" : GAP_DECISION_LABEL[decision]}
-            strong={decision === "accepted" && gap.decision !== "later"}
-            disabled={busy !== null}
-            onPress={() => void run(decision, () => decide({ key: spec.key, at: gap.at, heading: gap.heading, decision, editedAt: linked.gapsEditedAt })).then((ok) => ok && onWrote())}
-          />
-        ))}
+        <View style={{ flexDirection: compact ? "column" : "row", gap: compact ? 10 : 16, alignItems: compact ? "stretch" : "flex-start" }}>
+          {side("file-text", "Spec says", null, gap.says)}
+          {compact ? null : <Text style={{ color: c.foregroundMuted, fontSize: 17, paddingTop: 14 }}>≠</Text>}
+          <View style={{ flex: compact ? undefined : 1, minWidth: 0, gap: 6 }}>
+            {side("code-xml", "Code does", gap.file ? <FileLink theme={theme} open={open} path={gap.file} line={gap.line} /> : null, gap.does)}
+            {gap.foundBy ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{gap.foundBy}</Text> : null}
+          </View>
+          {compact ? null : segments}
+        </View>
+        {compact ? segments : null}
       </View>
     </View>
   );
@@ -719,44 +661,37 @@ function ChangelogView({ theme, spec, linked }: { theme: PluginTheme; spec: Spec
   );
 }
 
-/** One part's view, scrolled, under the strip. */
-export function PartView({ theme, spec, part, linked, error, open, compact, pad, onPart, onWrote }: { theme: PluginTheme; spec: SpecEntry; part: Exclude<Part, "doc">; linked: SpecLinked | null; error: string | null; open: FileOpen; compact: boolean; pad: number; onPart: (part: Part) => void; onWrote: () => void }) {
+/** One part's view, scrolled, under the tabs. The tab names it; a quiet line says what it holds. */
+export function PartView({ theme, spec, part, linked, error, open, compact, narrow, pad, onWrote }: { theme: PluginTheme; spec: SpecEntry; part: Exclude<Part, "doc">; linked: SpecLinked | null; error: string | null; open: FileOpen; compact: boolean; narrow: boolean; pad: number; onWrote: () => void }) {
   const c = theme.colors;
   let body: ReactNode;
-  let title: { icon: IconName; text: string; count?: number; right?: ReactNode };
+  let caption: string | null = null;
+  let file: string | null = null;
   if (part === "stories") {
-    title = { icon: "user-round", text: "Stories and how they join up", count: spec.stories.length };
-    body = (
-      <View style={{ gap: 16 }}>
-        <ReadyBar theme={theme} spec={spec} linked={linked} onPart={onPart} compact={compact} />
-        <TraceView theme={theme} spec={spec} linked={linked} onPart={onPart} compact={compact} />
-        {spec.acceptance.length > 0 ? (
-          <View style={{ gap: 6, marginTop: 14 }}>
-            <Label theme={theme} icon="square-check" title="Acceptance criteria" count={spec.acceptance.length} />
-            <AcceptanceView theme={theme} spec={spec} linked={linked} compact={compact} />
-          </View>
-        ) : null}
-      </View>
-    );
+    body = <TraceView theme={theme} spec={spec} linked={linked} compact={compact} narrow={narrow} />;
   } else if (part === "acceptance") {
-    title = { icon: "square-check", text: "Acceptance criteria", count: spec.acceptance.length };
     body = <AcceptanceView theme={theme} spec={spec} linked={linked} compact={compact} />;
   } else if (part === "contract") {
-    title = { icon: "code-xml", text: "Contract", count: linked?.contract?.ops.length };
     body = <ContractView theme={theme} spec={spec} linked={linked} open={open} compact={compact} />;
   } else if (part === "design") {
-    title = { icon: "panels-top-left", text: "Design", count: spec.meta.design.length };
     body = <DesignView theme={theme} spec={spec} linked={linked} open={open} compact={compact} />;
   } else if (part === "gaps") {
-    title = { icon: "triangle-alert", text: "Known gaps", count: linked?.gaps.length, right: linked ? <FileLink theme={theme} open={open} path={linked.gapsFile} /> : null };
+    caption = "Where the code and the spec disagree";
+    file = linked?.gapsFile ?? null;
     body = <GapsView theme={theme} spec={spec} linked={linked} open={open} compact={compact} onWrote={onWrote} />;
   } else {
-    title = { icon: "history", text: "Changelog", count: linked?.changelog.length, right: linked ? <FileLink theme={theme} open={open} path={linked.changelogFile} /> : null };
+    caption = "What changed in the spec, newest first";
+    file = linked?.changelogFile ?? null;
     body = <ChangelogView theme={theme} spec={spec} linked={linked} />;
   }
   return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: pad, paddingTop: 18, paddingBottom: 64, gap: 12 }}>
-      <Label theme={theme} icon={title.icon} title={title.text} count={title.count} right={title.right} />
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: pad, paddingTop: 20, paddingBottom: 72, gap: 10 }}>
+      {caption || file ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {caption ? <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: FONT.body }}>{caption}</Text> : <View style={{ flex: 1 }} />}
+          {file ? <FileLink theme={theme} open={open} path={file} /> : null}
+        </View>
+      ) : null}
       {error ? <Text style={{ color: c.statusDanger, fontSize: FONT.body }}>{error}</Text> : null}
       {body}
     </ScrollView>

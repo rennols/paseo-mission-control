@@ -44,6 +44,7 @@ export function SpecChatPanel({
   onWho,
   openAgent,
   onReviewProposal,
+  onClose = null,
 }: {
   theme: PluginTheme;
   spec: SpecEntry;
@@ -52,6 +53,8 @@ export function SpecChatPanel({
   onWho: (who: ChatWho) => void;
   openAgent: ((agentId: string) => void) | null;
   onReviewProposal: () => void;
+  /** Folds the chat back to the agent strip. Null where it can't fold (a phone's Chat tab). */
+  onClose?: (() => void) | null;
 }) {
   const c = theme.colors;
   const send = useRpc(specChatSend);
@@ -90,6 +93,11 @@ export function SpecChatPanel({
           {chat?.agentId && openAgent ? (
             <Pressable accessibilityRole="button" accessibilityLabel={`Open the ${name.toLowerCase()} in Paseo`} onPress={() => openAgent(chat.agentId as string)} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ width: 30, height: 30, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: hovered ? tint(c.foreground, 0.06) : "transparent" })}>
               <LineIcon name="external-link" size={14} color={c.foregroundMuted} />
+            </Pressable>
+          ) : null}
+          {onClose ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Close the chat" onPress={onClose} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ width: 30, height: 30, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: hovered ? tint(c.foreground, 0.06) : "transparent" })}>
+              <LineIcon name="x" size={15} color={c.foregroundMuted} />
             </Pressable>
           ) : null}
         </View>
@@ -181,6 +189,46 @@ export function SpecChatPanel({
           </Pressable>
         </View>
       </View>
+    </View>
+  );
+}
+
+/**
+ * The chat folded away: one round button per agent down the right edge, with its status dot and a
+ * count when it has something for you (a proposal or a permission). Pressing one opens the chat.
+ */
+export function AgentStrip({ theme, chat, hasBuild, who, onOpen }: { theme: PluginTheme; chat: SpecChat | null; hasBuild: boolean; who: ChatWho; onOpen: (who: ChatWho) => void }) {
+  const c = theme.colors;
+  const agents: ChatWho[] = hasBuild ? ["spec", "build"] : ["spec"];
+  return (
+    <View style={{ width: 56, alignItems: "center", paddingTop: 14, gap: 14, borderLeftWidth: 1, borderLeftColor: c.border, backgroundColor: c.surface1 }}>
+      {agents.map((entry) => {
+        const live = chat && chat.who === entry ? chat : null;
+        const status = live?.status ?? "none";
+        const count = live ? (live.proposal && entry === "spec" ? 1 : 0) + (live.pending ?? 0) : 0;
+        const name = entry === "spec" ? "Spec agent" : "Build agent";
+        return (
+          <Pressable
+            key={entry}
+            accessibilityRole="button"
+            accessibilityLabel={`Open the chat with the ${name.toLowerCase()}${live ? `, ${STATUS_TEXT[status].toLowerCase()}` : ""}${count ? `, ${count} for you` : ""}`}
+            onPress={() => onOpen(entry)}
+            style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: hovered ? c.surface0 : c.surface2, opacity: entry === who || hovered ? 1 : 0.6 })}
+          >
+            <LineIcon name={entry === "spec" ? "pencil" : "git-commit-horizontal"} size={16} color={c.foreground} />
+            {live ? (
+              <View style={{ position: "absolute", right: -1, bottom: -1, padding: 2, borderRadius: 7, backgroundColor: c.surface1 }}>
+                <Dot theme={theme} status={status} />
+              </View>
+            ) : null}
+            {count > 0 ? (
+              <View style={{ position: "absolute", right: -6, top: -5, minWidth: 17, height: 17, borderRadius: 9, paddingHorizontal: 4, alignItems: "center", justifyContent: "center", backgroundColor: c.foreground }}>
+                <Text style={{ color: c.surface0, fontSize: 10.5, fontWeight: "700" }}>{count}</Text>
+              </View>
+            ) : null}
+          </Pressable>
+        );
+      })}
     </View>
   );
 }

@@ -39,6 +39,11 @@ describe("spec outline", () => {
     expect(outline(spec, { scope: null, data: null, risks: null }).map((item) => item.key)).toEqual(["goal", "stories", "requirements", "acceptance", "order"]);
   });
 
+  it("puts open questions first", () => {
+    const asked = { ...spec, questions: [{ id: "O-01", text: "Per board?", options: [], recommended: null, dependency: false }] } as unknown as typeof spec;
+    expect(outline(asked, { scope: null, data: null, risks: null }).map((item) => item.key).slice(0, 2)).toEqual(["questions", "goal"]);
+  });
+
   it("joins the ids up", () => {
     expect(coverage(spec).map((row) => [row.key, row.cells.map((cell) => `${cell.id}:${cell.ok}`)])).toEqual([
       ["stories", ["US-01:true", "US-02:false"]],

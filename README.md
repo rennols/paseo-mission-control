@@ -242,15 +242,26 @@ Test on a real daemon: register a project with `paseo project create <path>`, pu
 
 ### Spec parts: stories, acceptance, contract, design, known gaps, changelog
 
-Under a spec's title a strip of six tiles shows how far each part is, as a count and a shape
-(filled tick ready, half circle partly there, triangle needs a look, dashed ring not there; never
-colour alone). Each tile opens its view; the first tile goes back to the whole file.
+The spec's head is one title row (id, title, project tag), a stage line (Draft, Review, Approved,
+Building, Done; press it to change the status), and one filled button for the next thing only you
+can do: See proposed changes, Answer N questions, Decide N gaps, Review spec (draft) or Approve
+(review). Open questions, Review spec, the Refactor asks and Edit the file sit in the ⋯ menu.
 
-- **Stories**: a Ready to build bar (every story has acceptance, every criterion serves a story,
-  contract unchanged since approval, every UI block drawn, no open questions, every gap decided)
-  and a trace: each story with its acceptance ids, contract calls, UI blocks and gaps. Acceptance
-  lines that serve no story sit in their own row. "Ask the spec agent to close gaps" sends the
-  Refactor gaps request.
+Under it, one "N to settle" ribbon lists what is left, each as a chip that jumps to where it is
+fixed: open questions and undecided gaps (diamond: your choice), and a contract changed after
+approval, a story with no acceptance, a criterion that serves no story, or a UI block not drawn
+(triangle: something to fix). "Ask spec agent to fix" sends the Refactor gaps request. Then slim
+tabs: Spec and the six parts, each with a count and at most one of those shapes. On a narrow pane
+only the open tab keeps its word.
+
+On a desk the chat folds to a strip of agent buttons at the right edge, each with a status dot and
+a count when it has a proposal or a permission for you. Press one to open the chat; a new
+proposal or permission opens it on its own, and the × folds it again.
+
+- **Stories**: a trace read left to right: each story, then the criteria that prove it, the
+  contract calls it makes and how it looks (UI blocks, dashed when not drawn). A gap on a criterion
+  marks its chip; a gap on a story or requirement sits under the story. Acceptance lines that serve
+  no story sit in a "No story" row.
 - **Contract**: the file in `contract:`. OpenAPI (YAML or JSON) paths, or `POST /labels` lines in a
   Markdown contract, each with the spec ids that name it (FR/AC/US text, or ids next to the call in
   the contract). A call no story uses is dashed. When git shows commits to the contract after the
@@ -260,8 +271,8 @@ colour alone). Each tile opens its view; the first tile goes back to the whole f
   `ui-01` in a file name (or a UI block naming the file) ties it to that block. UI blocks with no
   file show "No mockup yet".
 - **Known gaps**: `docs/KNOWN-GAPS.md`, one per project. Each `### SPEC-AANN AC-03: title` entry
-  with Spec says, Code does (`file:line` opens in Paseo), Found by and Decision. Accept, Fix later
-  and Owner to decide rewrite only that gap's Decision line (`accepted by owner YYYY-MM-DD`,
+  with Spec says, Code does (`file:line` opens in Paseo), Found by and Decision. A Fix later /
+  Owner decides / Accept switch on each row rewrites only that gap's Decision line (`accepted by owner YYYY-MM-DD`,
   `fix later`, `owner to decide`), refused if the file changed since you opened it.
 - **Changelog**: `docs/CHANGELOG.md`, one per project, newest first. Each
   `## YYYY-MM-DD — SPEC-AANN[, SPEC-AANN]: summary` entry with Affected, Before → after, Why and

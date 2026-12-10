@@ -1,7 +1,8 @@
 /**
- * The spec page: header with Open questions, Refactor and Review spec; then the spec itself
- * (facts, lifecycle, goal, user stories, acceptance, open questions, decisions, order) or one of
- * its modes: answering questions, reviewing it, the agent's proposed changes, or the raw file.
+ * The spec page: a title row with the one next-step button and a ⋯ menu (Open questions, Review
+ * spec, Refactor, Edit), the stage line, the "to settle" ribbon and the part tabs; then the spec
+ * itself (open questions first, goal, user stories, acceptance, decisions, order), a part, or one
+ * of its modes: answering questions, reviewing it, the agent's proposed changes, or the raw file.
  *
  * Writes only through RPCs you click: status, Save, Resolve, Accept. Refactor sends a fixed request
  * to the spec agent; its answer comes back as a proposal you accept or discard.
@@ -29,19 +30,18 @@ import {
   type SpecEntry,
   type SpecProject,
   type SpecReview,
-  type SpecStatus,
 } from "../shared/specs";
 import { FONT, LineIcon, MONO, formatElapsed, tint } from "./parts";
-import { MarkdownBlock, ProjectDot, SpecGlyph, StageGlyph, StoryText, TextButton, Warn, ago, extraFor, useAction } from "./spec-parts";
-import { coverage, currentSection, outline, type CoverageRow, type OutlineItem } from "./spec-outline";
+import { MarkdownBlock, ProjectDot, SpecGlyph, projectColor, StageGlyph, StoryText, TextButton, Warn, ago, extraFor, useAction } from "./spec-parts";
+import { currentSection, outline, type OutlineItem } from "./spec-outline";
 import { SpecQuestions } from "./spec-questions";
 import { SpecReviewPage } from "./spec-review";
-import { PartStrip, PartView, useLinked } from "./spec-linked";
-import type { Part } from "./spec-linked-model";
+import { PartView, useLinked } from "./spec-linked";
+import { nextStep, partTabs, settleItems, type Jump, type NextStep, type Part } from "./spec-linked-model";
+import { DecideMark, PartTabs, SettleRibbon, StageLine } from "./spec-header";
 
 export type PageMode = "read" | "questions" | "review" | "changes" | "edit";
 
-const LIFECYCLE: SpecStatus[] = ["draft", "review", "approved", "implementing", "done"];
 const REFACTORS: SpecAsk[] = ["split", "testable", "gaps"];
 
 type Item = { spec: SpecEntry; project: SpecProject };
@@ -54,31 +54,8 @@ const WIDE_READ_WIDTH = 780;
 const RAIL_MIN_PANE = 1000;
 const RAIL_WIDTH = 272;
 
-/** One coverage row: a square per id, filled when it joins up, hollow with a warning edge when not. */
-function CoverageLine({ theme, row, onPress }: { theme: PluginTheme; row: CoverageRow; onPress: () => void }) {
-  const c = theme.colors;
-  const ok = row.cells.filter((cell) => cell.ok).length;
-  const all = ok === row.cells.length;
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${row.label}: ${ok} of ${row.cells.length}. ${row.cells.filter((cell) => !cell.ok).map((cell) => cell.why).join(". ")}`} onPress={onPress} style={{ gap: 6 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        {all ? <LineIcon name="check" size={12} color={c.statusSuccess} /> : <LineIcon name="circle" size={11} color={c.statusWarning} />}
-        <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.meta }}>{row.label}</Text>
-        <Text style={{ color: all ? c.foregroundMuted : c.statusWarning, fontSize: FONT.meta, fontVariant: ["tabular-nums"], fontWeight: all ? "400" : "600" }}>
-          {ok}/{row.cells.length}
-        </Text>
-      </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 3, paddingLeft: 18 }}>
-        {row.cells.map((cell) => (
-          <View key={cell.id} {...({ title: cell.why } as object)} style={{ width: 11, height: 11, borderRadius: 3, backgroundColor: cell.ok ? tint(c.statusSuccess, 0.75) : "transparent", borderWidth: cell.ok ? 0 : 1.5, borderColor: c.statusWarning }} />
-        ))}
-      </View>
-    </Pressable>
-  );
-}
-
-/** Beside the spec on a wide pane: where you are in it, and what still doesn't join up. */
-function SpecRail({ theme, items, current, rows, open, hints, onJump, onResolve, onReview }: { theme: PluginTheme; items: OutlineItem[]; current: string | null; rows: CoverageRow[]; open: number; hints: number; onJump: (key: string) => void; onResolve: () => void; onReview: () => void }) {
+/** Beside the spec on a wide pane: where you are in it. What is left to settle lives in the ribbon. */
+function SpecRail({ theme, items, current, onJump }: { theme: PluginTheme; items: OutlineItem[]; current: string | null; onJump: (key: string) => void }) {
   const c = theme.colors;
   const label = { color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600" as const, marginBottom: 4 };
   return (
@@ -104,39 +81,8 @@ function SpecRail({ theme, items, current, rows, open, hints, onJump, onResolve,
           );
         })}
       </View>
-      {rows.length > 0 ? (
-        <View style={{ gap: 14 }}>
-          <Text style={label}>Joins up</Text>
-          {rows.map((row) => (
-            <CoverageLine key={row.key} theme={theme} row={row} onPress={() => onJump(row.key)} />
-          ))}
-        </View>
-      ) : null}
-      {open > 0 || hints > 0 ? (
-        <View style={{ gap: 8 }}>
-          <Text style={label}>Before approval</Text>
-          {open > 0 ? (
-            <Pressable accessibilityRole="button" onPress={onResolve} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 8, padding: 10, borderRadius: 9, borderWidth: 1, borderColor: tint(c.statusWarning, 0.45), backgroundColor: hovered ? tint(c.statusWarning, 0.12) : tint(c.statusWarning, 0.06) })}>
-              <LineIcon name="message-square" size={14} color={c.statusWarning} />
-              <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.body }}>{open === 1 ? "1 open question" : `${open} open questions`}</Text>
-              <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>Resolve</Text>
-            </Pressable>
-          ) : null}
-          {hints > 0 ? (
-            <Pressable accessibilityRole="button" onPress={onReview} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 8, padding: 10, borderRadius: 9, borderWidth: 1, borderColor: c.border, backgroundColor: hovered ? tint(c.foreground, 0.04) : "transparent" })}>
-              <LineIcon name="search" size={14} color={c.foregroundMuted} />
-              <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.body }}>{hints === 1 ? "1 thing to look at" : `${hints} things to look at`}</Text>
-              <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>Review</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
     </ScrollView>
   );
-}
-
-function plural(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
 }
 
 function prose(c: PluginTheme["colors"]) {
@@ -177,20 +123,6 @@ function Gutter({ theme, id, icon, box = false, warn = false, done = false, comp
         ) : null}
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>{children}</View>
-    </View>
-  );
-}
-
-/** Draft to done as five small dots, the current one filled; the words are in the status menu. */
-function MiniLifecycle({ theme, spec }: { theme: PluginTheme; spec: SpecEntry }) {
-  const c = theme.colors;
-  if (spec.status === "cancelled") return null;
-  const at = LIFECYCLE.indexOf(spec.status);
-  return (
-    <View accessible accessibilityLabel={`Step ${at + 1} of ${LIFECYCLE.length}: ${SPEC_STATUS_LABEL[spec.status]}`} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-      {LIFECYCLE.map((status, index) => (
-        <View key={status} style={{ width: index === at ? 14 : 6, height: 6, borderRadius: 3, backgroundColor: index < at ? c.statusSuccess : index === at ? c.foreground : c.border }} />
-      ))}
     </View>
   );
 }
@@ -244,6 +176,35 @@ const REFACTOR_DETAIL: Record<SpecAsk, string> = {
 };
 const REFACTOR_ICON: Record<SpecAsk, Parameters<typeof LineIcon>[0]["name"]> = { split: "list-tree", testable: "flask-conical", gaps: "search", recommend: "message-square", contract: "arrow-left-right" };
 
+const MODE_TITLE: Record<Exclude<PageMode, "read">, string> = { questions: "Open questions", review: "Review spec", changes: "Proposed changes", edit: "Edit the file" };
+
+/** The project as a tag beside the title. */
+function ProjectPill({ theme, name }: { theme: PluginTheme; name: string }) {
+  const c = theme.colors;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 24, paddingHorizontal: 9, borderRadius: 12, backgroundColor: c.surface2, flexShrink: 0 }}>
+      <View style={{ width: 8, height: 8, borderRadius: 2.5, backgroundColor: projectColor(name) }} />
+      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{name}</Text>
+    </View>
+  );
+}
+
+/** The header's one filled button: the next thing only the owner can do. */
+function NextButton({ theme, next, onPress }: { theme: PluginTheme; next: NextStep; onPress: () => void }) {
+  const c = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={next.label}
+      onPress={onPress}
+      style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 8, height: 34, paddingHorizontal: 14, borderRadius: 9, backgroundColor: c.foreground, opacity: hovered ? 0.88 : 1, shadowColor: "#000", shadowOpacity: 0.12, shadowRadius: 8, shadowOffset: { width: 0, height: 2 } })}
+    >
+      {next.icon === "diamond" ? <DecideMark color={c.surface0} size={12} /> : <LineIcon name={next.icon} size={14} color={c.surface0} />}
+      <Text style={{ color: c.surface0, fontSize: FONT.body + 0.5, fontWeight: "700" }}>{next.label}</Text>
+    </Pressable>
+  );
+}
+
 export function SpecPage({
   theme,
   compact,
@@ -282,7 +243,10 @@ export function SpecPage({
   const accept = useRpc(specProposalAccept);
   const discard = useRpc(specProposalDiscard);
   const { busy, run } = useAction();
-  const [menu, setMenu] = useState<"refactor" | "status" | null>(null);
+  const [menu, setMenu] = useState<"more" | "status" | null>(null);
+  // Below this width the part tabs keep only the open tab's word.
+  const [pageWidth, setPageWidth] = useState(0);
+  const narrow = !compact && pageWidth > 0 && pageWidth < 820;
   // The reading view's side rail: where each section starts, how far you've scrolled, how wide the pane is.
   const scroller = useRef<NativeScrollView | null>(null);
   const positions = useRef<Record<string, number>>({});
@@ -298,7 +262,7 @@ export function SpecPage({
     setMenu(null);
     setEditing(null);
   }, [spec.key]);
-  // The parts strip under the title: the whole spec, or one of its six parts.
+  // The part tabs under the title: the whole spec, or one of its six parts.
   const [part, setPart] = useState<Part>("doc");
   useEffect(() => setPart("doc"), [spec.key]);
   const { linked, error: linkedError, reload: reloadLinked } = useLinked(spec);
@@ -347,70 +311,133 @@ export function SpecPage({
     }
   }
 
+  const tabs = partTabs(spec, linked);
+  const settle = settleItems(spec, linked);
+  const next = nextStep(spec, linked, Boolean(proposal));
+  const go = (to: Jump) => {
+    if ("part" in to) {
+      setPart(to.part);
+      setEditing(null);
+      onMode("read");
+    } else onMode(to.mode);
+  };
+  const askAgent = (key: SpecAsk) =>
+    void run(key, async () => {
+      const result = await ask({ key: spec.key, ask: key });
+      return result.ok ? { ok: true, message: "Asked the spec agent. Its proposal shows in the chat, not saved until you accept." } : result;
+    });
+
   const header = (
-    <View style={{ paddingHorizontal: pad, paddingTop: compact ? 12 : 20, paddingBottom: 14, gap: 8, borderBottomWidth: mode === "read" ? 0 : 1, borderBottomColor: c.border, zIndex: 10 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        {onBack ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Back to specs" onPress={onBack} style={{ flexDirection: "row", alignItems: "center", marginLeft: -4 }}>
-            <LineIcon name="chevron-left" size={16} color={c.foregroundMuted} />
-            <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>Specs</Text>
-          </Pressable>
-        ) : null}
-        <ProjectDot name={project.name} size={8} />
-        <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{project.name}</Text>
-        {spec.scope ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>/  Module {spec.scope}</Text> : null}
-        <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>/</Text>
-        <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontFamily: MONO }} numberOfLines={1}>
-          {spec.file}
-        </Text>
-        <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>edited {ago(now, spec.editedAt)}</Text>
-      </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 16, rowGap: 10 }}>
-        <Text style={{ flexGrow: 1, flexShrink: 1, flexBasis: 280, color: c.foreground, fontSize: compact ? 22 : 28, fontWeight: "700", letterSpacing: -0.4 }} numberOfLines={2}>
-          <Text style={{ color: c.foregroundMuted, fontWeight: "500" }}>{spec.num} </Text>
-          {spec.title}
-        </Text>
-        <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", flexShrink: 1, maxWidth: "100%" }}>
-          <TextButton theme={theme} icon="message-square" label={compact ? "Questions" : "Open questions"} badge={spec.questions.length || undefined} on={mode === "questions"} onPress={() => onMode(mode === "questions" ? "read" : "questions")} />
-          <View style={{ zIndex: 30 }}>
-            <TextButton theme={theme} icon="list-tree" label="Refactor" on={menu === "refactor"} onPress={() => setMenu(menu === "refactor" ? null : "refactor")} accessibilityLabel="Refactor this spec with the spec agent">
-              <LineIcon name="chevron-down" size={13} color={c.foregroundMuted} />
-            </TextButton>
-            {menu === "refactor" ? (
-              <Menu theme={theme} onClose={() => setMenu(null)}>
-                {REFACTORS.map((key) => (
-                  <MenuItem
-                    key={key}
-                    theme={theme}
-                    icon={REFACTOR_ICON[key]}
-                    label={SPEC_ASKS[key]}
-                    detail={REFACTOR_DETAIL[key]}
-                    onPress={() => {
-                      setMenu(null);
-                      void run(key, async () => {
-                        const result = await ask({ key: spec.key, ask: key });
-                        return result.ok ? { ok: true, message: "Asked the spec agent. Its proposal shows beside the spec, not saved until you accept." } : result;
-                      });
-                    }}
-                  />
-                ))}
-                <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4 }} />
-                <MenuItem
-                  theme={theme}
-                  icon="pencil"
-                  label="Edit the file yourself"
-                  detail={spec.path}
-                  onPress={() => {
-                    setMenu(null);
-                    void startEdit();
-                  }}
-                />
-              </Menu>
-            ) : null}
+    <View style={{ paddingHorizontal: pad, paddingTop: compact ? 10 : 18, gap: compact ? 8 : 10, zIndex: 10 }}>
+      {onBack ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="Back to specs" onPress={onBack} style={{ flexDirection: "row", alignItems: "center", marginLeft: -4, alignSelf: "flex-start" }}>
+          <LineIcon name="chevron-left" size={16} color={c.foregroundMuted} />
+          <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>Specs</Text>
+        </Pressable>
+      ) : null}
+      <View style={{ flexDirection: "row", alignItems: compact ? "flex-start" : "center", gap: 12, zIndex: 30 }}>
+        <View style={{ flex: 1, minWidth: 0, flexDirection: compact ? "column" : "row", alignItems: compact ? "flex-start" : "center", gap: compact ? 4 : 12 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexShrink: 0 }}>
+            <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 13.5, fontWeight: "600" }}>{spec.meta.specId ?? spec.id}</Text>
+            {compact ? <ProjectPill theme={theme} name={project.name} /> : null}
           </View>
-          <TextButton theme={theme} icon="eye" label={compact ? "Review" : "Review spec"} strong={mode !== "review"} on={mode === "review"} onPress={() => onMode(mode === "review" ? "read" : "review")} />
+          <Text accessibilityRole="header" style={{ flexShrink: 1, color: c.foreground, fontSize: compact ? 22 : 24, fontWeight: "700", letterSpacing: -0.4 }} numberOfLines={2}>
+            {spec.title}
+          </Text>
+          {compact ? null : <ProjectPill theme={theme} name={project.name} />}
+        </View>
+        {next && !compact ? <NextButton theme={theme} next={next} onPress={() => go(next.to)} /> : null}
+        <View style={{ zIndex: 30 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="More: questions, review, refactor, edit"
+            onPress={() => setMenu(menu === "more" ? null : "more")}
+            style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ width: 34, height: 34, borderRadius: 9, borderWidth: 1, borderColor: menu === "more" ? c.foreground : c.border, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 3, backgroundColor: hovered ? tint(c.foreground, 0.05) : c.surface0 })}
+          >
+            {[0, 1, 2].map((dot) => (
+              <View key={dot} style={{ width: 3.5, height: 3.5, borderRadius: 2, backgroundColor: c.foreground }} />
+            ))}
+          </Pressable>
+          {menu === "more" ? (
+            <Menu theme={theme} onClose={() => setMenu(null)}>
+              <MenuItem theme={theme} icon="message-square" label="Open questions" detail={spec.questions.length ? `${spec.questions.length} to answer` : "None open"} onPress={() => { setMenu(null); onMode("questions"); }} />
+              <MenuItem theme={theme} icon="eye" label="Review spec" detail="Read it, comment, approve" onPress={() => { setMenu(null); onMode("review"); }} />
+              <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4 }} />
+              {REFACTORS.map((key) => (
+                <MenuItem key={key} theme={theme} icon={REFACTOR_ICON[key]} label={SPEC_ASKS[key]} detail={REFACTOR_DETAIL[key]} onPress={() => { setMenu(null); askAgent(key); }} />
+              ))}
+              <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4 }} />
+              <MenuItem theme={theme} icon="pencil" label="Edit the file yourself" detail={spec.path} onPress={() => { setMenu(null); void startEdit(); }} />
+            </Menu>
+          ) : null}
         </View>
       </View>
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 14, rowGap: 6, zIndex: 20 }}>
+        <View style={{ zIndex: 21 }}>
+          <StageLine theme={theme} status={spec.status} compact={compact} onPress={() => setMenu(menu === "status" ? null : "status")} />
+          {menu === "status" ? (
+            <View style={{ position: "absolute", top: 32, left: 0, zIndex: 21, minWidth: 220, padding: 6, borderRadius: 10, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0, shadowColor: "#000", shadowOpacity: 0.18, shadowRadius: 18, shadowOffset: { width: 0, height: 8 } }}>
+              {SPEC_STATUSES.map((status) => (
+                <Pressable
+                  key={status}
+                  accessibilityRole="menuitem"
+                  accessibilityLabel={status === "approved" ? "Approve in Review spec" : `Mark ${SPEC_STATUS_LABEL[status].toLowerCase()}`}
+                  disabled={status === spec.fileStatus}
+                  onPress={() => {
+                    setMenu(null);
+                    // Approval is the owner's word with a name and a date: it lives in Review spec.
+                    if (status === "approved") onMode("review");
+                    else void run(status, () => setStatus({ projectId: spec.projectId, path: spec.path, status }));
+                  }}
+                  style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 9, padding: 8, borderRadius: 7, backgroundColor: hovered ? c.surface2 : "transparent", opacity: status === spec.fileStatus ? 0.5 : 1 })}
+                >
+                  <SpecGlyph theme={theme} status={status} size={14} />
+                  <Text style={{ color: c.foreground, fontSize: FONT.body }}>{SPEC_STATUS_LABEL[status]}</Text>
+                  {status === spec.fileStatus ? <Text style={{ marginLeft: "auto", color: c.foregroundMuted, fontSize: FONT.meta }}>now</Text> : status === "approved" ? <Text style={{ marginLeft: "auto", color: c.foregroundMuted, fontSize: FONT.meta }}>in Review spec</Text> : null}
+                </Pressable>
+              ))}
+              <Text style={{ color: c.foregroundMuted, fontSize: 11.5, padding: 8, maxWidth: 240 }}>Writes the status line. Back to draft or review clears approved_by. You commit it.</Text>
+            </View>
+          ) : null}
+        </View>
+        {moved ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>file says {SPEC_STATUS_LABEL[spec.fileStatus].toLowerCase()}</Text> : null}
+        {spec.stage ? (
+          <View accessible accessibilityLabel={`${SPEC_STAGE_LABEL[spec.stage]}${spec.stageSince ? ` for ${formatElapsed(now - spec.stageSince)}` : ""}`} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+            <StageGlyph theme={theme} stage={spec.stage} size={13} />
+            <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{SPEC_STAGE_LABEL[spec.stage]}</Text>
+            {spec.stageSince ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{formatElapsed(now - spec.stageSince)}</Text> : null}
+          </View>
+        ) : null}
+        {spec.prs.map((pr) => (
+          <View key={pr.label} accessible accessibilityLabel={`Pull request ${pr.label}${pr.merged ? ", merged" : ""}`} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+            <LineIcon name={pr.merged ? "git-merge" : "git-pull-request"} size={12} color={pr.merged ? c.statusSuccess : c.accent} />
+            <Text style={{ color: c.foreground, fontSize: FONT.meta, fontFamily: MONO }}>{pr.label}</Text>
+          </View>
+        ))}
+        {compact ? null : <Text style={{ marginLeft: "auto", color: c.foregroundMuted, fontSize: FONT.meta }}>edited {ago(now, spec.editedAt)}</Text>}
+      </View>
+      {mode === "read" ? (
+        <SettleRibbon
+          theme={theme}
+          items={settle}
+          compact={compact}
+          onJump={(entry) => go(entry.to)}
+          action={settle.some((entry) => entry.kind === "warn") && !compact ? <TextButton theme={theme} icon="pencil" label="Ask spec agent to fix" disabled={busy !== null} onPress={() => askAgent("gaps")} /> : null}
+        />
+      ) : null}
+      {mode === "read" ? (
+        <View style={{ marginTop: compact ? 0 : 4 }}>
+          <PartTabs theme={theme} tabs={tabs} part={part} onPart={setPart} iconsOnly={narrow} compact={compact} />
+        </View>
+      ) : (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: c.border }}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Back to the spec" onPress={() => { setEditing(null); onMode("read"); }} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 4, height: 30, paddingHorizontal: 8, marginLeft: -8, borderRadius: 8, backgroundColor: hovered ? tint(c.foreground, 0.05) : "transparent" })}>
+            <LineIcon name="chevron-left" size={15} color={c.foregroundMuted} />
+            <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>Spec</Text>
+          </Pressable>
+          <Text style={{ color: c.foreground, fontSize: FONT.body + 1, fontWeight: "700" }}>{MODE_TITLE[mode]}</Text>
+        </View>
+      )}
     </View>
   );
 
@@ -484,8 +511,8 @@ export function SpecPage({
         error={linkedError}
         open={{ workspaceId: linked?.workspaceId ?? null, openWorkspace }}
         compact={compact}
+        narrow={narrow}
         pad={pad}
-        onPart={setPart}
         onWrote={reloadLinked}
       />
     );
@@ -493,12 +520,6 @@ export function SpecPage({
     const waits = spec.waitsFor.map((key) => byKey.get(key));
     const unblocks = spec.unblocks.map((key) => byKey.get(key));
     const hintCount = spec.hints.length;
-    const counts = [
-      spec.stories.length > 0 ? plural(spec.stories.length, "story", "stories") : null,
-      spec.requirements.length > 0 ? plural(spec.requirements.length, "requirement", "requirements") : null,
-      spec.acceptance.length > 0 ? plural(spec.acceptance.length, "criterion", "criteria") : null,
-      spec.questions.length > 0 ? plural(spec.questions.length, "open question", "open questions") : null,
-    ].filter(Boolean) as string[];
     const mark = (key: string) => (y: number) => {
       positions.current[key] = y;
     };
@@ -515,69 +536,8 @@ export function SpecPage({
         contentContainerStyle={{ paddingHorizontal: pad, paddingBottom: 64, alignItems: rail ? "center" : "stretch" }}
       >
         <View style={{ maxWidth: rail ? WIDE_READ_WIDTH : READ_WIDTH, width: "100%" }}>
-          {/* One quiet line about the spec; the spec itself starts right below. */}
-          <View style={{ flexDirection: "row", gap: 12, flexWrap: "wrap", alignItems: "center", zIndex: 5 }}>
-            <View style={{ zIndex: 6 }}>
-              <Pressable accessibilityRole="button" accessibilityLabel={`Status ${SPEC_STATUS_LABEL[spec.status]}. Change`} onPress={() => setMenu(menu === "status" ? null : "status")}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 26, paddingHorizontal: 9, borderRadius: 13, backgroundColor: c.surface2 }}>
-                  <SpecGlyph theme={theme} status={spec.status} size={13} />
-                  <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{SPEC_STATUS_LABEL[spec.status]}</Text>
-                  {moved ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>file says {SPEC_STATUS_LABEL[spec.fileStatus].toLowerCase()}</Text> : null}
-                  <LineIcon name="chevron-down" size={12} color={c.foregroundMuted} />
-                </View>
-              </Pressable>
-              {menu === "status" ? (
-                <View style={{ position: "absolute", top: 34, left: 0, zIndex: 21, minWidth: 200, padding: 6, borderRadius: 10, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0, shadowColor: "#000", shadowOpacity: 0.18, shadowRadius: 18, shadowOffset: { width: 0, height: 8 } }}>
-                  {SPEC_STATUSES.map((status) => (
-                    <Pressable
-                      key={status}
-                      accessibilityRole="menuitem"
-                      accessibilityLabel={status === "approved" ? "Approve in Review spec" : `Mark ${SPEC_STATUS_LABEL[status].toLowerCase()}`}
-                      disabled={status === spec.fileStatus}
-                      onPress={() => {
-                        setMenu(null);
-                        // Approval is the owner's word with a name and a date: it lives in Review spec.
-                        if (status === "approved") onMode("review");
-                        else void run(status, () => setStatus({ projectId: spec.projectId, path: spec.path, status }));
-                      }}
-                      style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 9, padding: 8, borderRadius: 7, backgroundColor: hovered ? c.surface2 : "transparent", opacity: status === spec.fileStatus ? 0.5 : 1 })}
-                    >
-                      <SpecGlyph theme={theme} status={status} size={14} />
-                      <Text style={{ color: c.foreground, fontSize: FONT.body }}>{SPEC_STATUS_LABEL[status]}</Text>
-                      {status === spec.fileStatus ? <Text style={{ marginLeft: "auto", color: c.foregroundMuted, fontSize: FONT.meta }}>now</Text> : status === "approved" ? <Text style={{ marginLeft: "auto", color: c.foregroundMuted, fontSize: FONT.meta }}>in Review spec</Text> : null}
-                    </Pressable>
-                  ))}
-                  <Text style={{ color: c.foregroundMuted, fontSize: 11.5, padding: 8, maxWidth: 240 }}>Writes the status line. Back to draft or review clears approved_by. You commit it.</Text>
-                </View>
-              ) : null}
-            </View>
-            <MiniLifecycle theme={theme} spec={spec} />
-            {spec.stage ? (
-              <View accessible accessibilityLabel={`${SPEC_STAGE_LABEL[spec.stage]}${spec.stageSince ? ` for ${formatElapsed(now - spec.stageSince)}` : ""}`} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                <StageGlyph theme={theme} stage={spec.stage} size={13} />
-                <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{SPEC_STAGE_LABEL[spec.stage]}</Text>
-                {spec.stageSince ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{formatElapsed(now - spec.stageSince)}</Text> : null}
-              </View>
-            ) : null}
-            {spec.prs.map((pr) => (
-              <View key={pr.label} accessible accessibilityLabel={`Pull request ${pr.label}${pr.merged ? ", merged" : ""}`} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                <LineIcon name={pr.merged ? "git-merge" : "git-pull-request"} size={12} color={pr.merged ? c.statusSuccess : c.accent} />
-                <Text style={{ color: c.foreground, fontSize: FONT.meta, fontFamily: MONO }}>{pr.label}</Text>
-              </View>
-            ))}
-            {counts.length > 0 && !compact ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{counts.join(", ")}</Text> : null}
-          </View>
           {metaLine}
 
-          {proposal ? (
-            <Pressable accessibilityRole="button" onPress={() => onMode("changes")} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 18, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: tint(c.accent, 0.5), backgroundColor: hovered ? tint(c.accent, 0.12) : tint(c.accent, 0.07) })}>
-              <LineIcon name="files" size={16} color={c.accent} />
-              <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.body }}>
-                The spec agent proposed changes: <Text style={{ color: c.statusSuccess, fontWeight: "700" }}>+{proposal.added}</Text> <Text style={{ color: c.statusDanger, fontWeight: "700" }}>−{proposal.removed}</Text>
-              </Text>
-              <Text style={{ color: c.foreground, fontSize: FONT.body, fontWeight: "600" }}>See changes</Text>
-            </Pressable>
-          ) : null}
           {spec.problems.length > 0 ? (
             <View style={{ marginTop: 18, borderRadius: 10, padding: 12, gap: 6, backgroundColor: tint(c.statusWarning, 0.1) }}>
               {spec.problems.map((problem) => (
@@ -589,7 +549,37 @@ export function SpecPage({
             </View>
           ) : null}
 
-          <Section theme={theme} onY={mark("goal")} title={spec.template ? "Problem and outcome" : "Goal"} first>
+          {spec.questions.length > 0 ? (
+            <Section theme={theme} onY={mark("questions")} title={spec.template ? "Open questions and dependencies" : "Open questions"} count={spec.questions.length} first right={<TextButton theme={theme} label={`Answer ${spec.questions.length}`} onPress={() => onMode("questions")} />}>
+              {spec.questions.map((question) => (
+                <Gutter key={question.id} theme={theme} id={spec.template && question.id.length <= 6 ? question.id : null} icon={question.dependency ? "lock" : "message-square"} warn compact={compact}>
+                  <Text style={{ color: c.foreground, fontSize: 15, fontWeight: "600", lineHeight: 23 }}>{question.text}</Text>
+                  {question.options.length > 0 ? (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                      {question.options.map((option, index) => {
+                        const rec = index === question.recommended;
+                        return (
+                          <Pressable
+                            key={`${index}-${option}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={`${option}${rec ? ", recommended" : ""}. Answer in Open questions`}
+                            onPress={() => onMode("questions")}
+                            style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 12, borderRadius: 15, borderWidth: rec ? 1.5 : 1, borderColor: rec ? c.foreground : c.border, backgroundColor: hovered ? tint(c.foreground, 0.04) : c.surface0 })}
+                          >
+                            {rec ? <LineIcon name="check" size={12} color={c.foreground} /> : null}
+                            <Text style={{ color: rec ? c.foreground : c.foregroundMuted, fontSize: FONT.body, fontWeight: rec ? "600" : "400" }}>{option}</Text>
+                            {rec ? <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>recommended</Text> : null}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+                </Gutter>
+              ))}
+            </Section>
+          ) : null}
+
+          <Section theme={theme} onY={mark("goal")} title={spec.template ? "Problem and outcome" : "Goal"} first={spec.questions.length === 0}>
             {spec.goal ? (
               spec.goal.split(/\n\n+/).map((para, index) => (
                 <Text key={index} style={[prose(c), index === 0 ? { fontSize: compact ? 16 : 17, lineHeight: compact ? 26 : 28 } : null]}>
@@ -680,17 +670,6 @@ export function SpecPage({
             </Section>
           ) : null}
 
-          {spec.questions.length > 0 ? (
-            <Section theme={theme} onY={mark("questions")} title={spec.template ? "Open questions and dependencies" : "Open questions"} count={spec.questions.length} right={<TextButton theme={theme} label={`Resolve ${spec.questions.length}`} onPress={() => onMode("questions")} />}>
-              {spec.questions.map((question) => (
-                <Gutter key={question.id} theme={theme} id={spec.template && question.id.length <= 6 ? question.id : null} icon={question.dependency ? "lock" : "message-square"} warn compact={compact}>
-                  <Text style={prose(c)}>{question.text}</Text>
-                  {question.recommended !== null ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, marginTop: 2 }}>Recommended: {question.options[question.recommended]}</Text> : null}
-                </Gutter>
-              ))}
-            </Section>
-          ) : null}
-
           {spec.decisions.length > 0 ? (
             <Section theme={theme} onY={mark("decisions")} title={spec.template ? "Resolved" : "Decisions"} count={spec.decisions.length}>
               {spec.decisions.map((decision, index) => (
@@ -731,26 +710,21 @@ export function SpecPage({
             theme={theme}
             items={items}
             current={currentSection(positions.current, items.map((item) => item.key), scrollY)}
-            rows={coverage(spec)}
-            open={spec.questions.length}
-            hints={isClosed(spec.status) ? 0 : spec.hints.length}
             onJump={jump}
-            onResolve={() => onMode("questions")}
-            onReview={() => onMode("review")}
           />
         ) : null}
       </View>
     );
   }
   return (
-    <View style={{ flex: 1, minHeight: 0 }}>
+    <View style={{ flex: 1, minHeight: 0 }} onLayout={(event) => setPageWidth(event.nativeEvent.layout.width)}>
       {header}
-      {mode === "read" ? (
-        <View style={{ paddingHorizontal: compact ? 0 : pad - 12 }}>
-          <PartStrip theme={theme} spec={spec} linked={linked} part={part} onPart={setPart} compact={compact} />
+      {body}
+      {compact && next && mode === "read" ? (
+        <View style={{ position: "absolute", right: 14, bottom: 16 }}>
+          <NextButton theme={theme} next={next} onPress={() => go(next.to)} />
         </View>
       ) : null}
-      {body}
     </View>
   );
 }

@@ -12,11 +12,22 @@ export interface NavItem {
 
 const WORKING_STAGES = new Set(["running", "review", "pr", "queued"]);
 
-/** Waiting on you: the task building it is held (failed checks, a question, or stuck). */
+/**
+ * Waiting on you: the task building it is held (failed checks, a question, or stuck), then specs
+ * in review that no task is building, which only you can read and approve.
+ */
 export function needsYou(projects: readonly SpecProject[]): NavItem[] {
-  const out: NavItem[] = [];
-  for (const project of projects) for (const spec of project.specs) if (spec.stage === "needs") out.push({ spec, project });
-  return out.sort((a, b) => (a.spec.stageSince ?? 0) - (b.spec.stageSince ?? 0));
+  const held: NavItem[] = [];
+  const reading: NavItem[] = [];
+  for (const project of projects) {
+    for (const spec of project.specs) {
+      if (spec.stage === "needs") held.push({ spec, project });
+      else if (!spec.stage && spec.status === "review") reading.push({ spec, project });
+    }
+  }
+  held.sort((a, b) => (a.spec.stageSince ?? 0) - (b.spec.stageSince ?? 0));
+  reading.sort((a, b) => b.spec.editedAt - a.spec.editedAt);
+  return [...held, ...reading];
 }
 
 /** Being built: queued, running, in review or in a PR. Running first, then by how long. */
