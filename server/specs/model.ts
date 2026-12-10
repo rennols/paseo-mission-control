@@ -279,6 +279,15 @@ function ids(text: string, prefix: string): string[] {
   return [...new Set((text.toUpperCase().match(new RegExp(`\\b${prefix}-?\\d+\\b`, "g")) ?? []).map((id) => id.replace(/^([A-Z]+)(\d)/, "$1-$2")))];
 }
 
+/**
+ * The FR's "Serves: US-01." line, however it is dressed: `**Serves:** US-01`, `- Serves US-01`,
+ * `_Serves_: US-01, US-02`, or a sentence that ends "… Serves: US-01.".
+ */
+export function isServesLine(line: string): boolean {
+  const plain = line.replace(/[*_`]/g, "").trim().replace(/^[-+>]\s*/, "");
+  return /^serves\b/i.test(plain) || /\bserves\s*[:：]\s*US-?\d/i.test(plain);
+}
+
 /** "### FR-01: Rule name" → id and name. */
 function idHeading(heading: string, prefix: string): { id: string; title: string } | null {
   const match = new RegExp(`^(${prefix}-?\\d+)\\s*[:.—–-]?\\s*(.*)$`, "i").exec(clean(heading));
@@ -407,7 +416,7 @@ function readTemplate(all: readonly Section[]): TemplateParts {
     for (const sub of subsections(all, frIndex)) {
       const head = idHeading(sub.heading, "FR");
       if (!head) continue;
-      const servesLine = sub.lines.find((line) => /^\s*serves\s*:/i.test(line)) ?? "";
+      const servesLine = sub.lines.find(isServesLine) ?? "";
       parts.requirements.push({ id: head.id, title: head.title, serves: ids(servesLine, "US"), text: paragraphs(sub.lines.filter((line) => line !== servesLine), 900) });
     }
   }

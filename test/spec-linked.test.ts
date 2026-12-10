@@ -158,7 +158,7 @@ describe("design", () => {
   });
 });
 
-import { nextStep, partTabs, settleItems, traceRows } from "../client/spec-linked-model";
+import { nextStep, partTabs, settleGroups, settleItems, traceRows } from "../client/spec-linked-model";
 import type { SpecEntry, SpecLinked } from "../shared/specs";
 
 describe("the part tabs and the to-settle ribbon", () => {
@@ -221,6 +221,21 @@ describe("the part tabs and the to-settle ribbon", () => {
       ["design", "1/2", "warn"],
       ["gaps", "1", "decide"],
       ["changelog", "", null],
+    ]);
+    expect(tabs.map((tab) => tab.issues)).toEqual([0, 1, 1, 1, 1, 1, 0]);
+  });
+
+  it("folds settle items that say the same thing into one line", () => {
+    const groups = settleGroups([
+      { kind: "warn", ref: "US-01", label: "has no acceptance", to: { part: "stories" } },
+      { kind: "warn", ref: null, label: "Contract file missing", to: { part: "contract" } },
+      { kind: "warn", ref: "US-02", label: "has no acceptance", to: { part: "stories" } },
+      { kind: "warn", ref: "AC-01", label: "serves no story", to: { part: "acceptance" } },
+    ]);
+    expect(groups.map((group) => [group.label, group.refs])).toEqual([
+      ["Has no acceptance", ["US-01", "US-02"]],
+      ["Contract file missing", []],
+      ["Serves no story", ["AC-01"]],
     ]);
   });
 

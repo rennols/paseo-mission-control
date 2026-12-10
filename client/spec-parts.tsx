@@ -280,16 +280,30 @@ export function MarkdownBlock({ theme, lines, compact }: { theme: PluginTheme; l
     const bullet = /^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+)$/.exec(line);
     if (heading) out.push(<Text key={`h${i}`} style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600", marginTop: 4 }}>{plain(heading[1] ?? "")}</Text>);
     else if (bullet) {
+      // A hard-wrapped bullet: indented lines that follow belong to it.
+      let text = bullet[2] ?? "";
+      while (i + 1 < lines.length && isContinuation(lines[i + 1] ?? "") && /^\s+\S/.test(lines[i + 1] ?? "")) text += ` ${(lines[++i] ?? "").trim()}`;
       out.push(
         <View key={`b${i}`} style={{ flexDirection: "row", gap: 8, paddingLeft: Math.min(4, Math.floor((bullet[1] ?? "").length / 2)) * 14 }}>
           <View style={{ width: 4, height: 4, borderRadius: 2, marginTop: 10, backgroundColor: c.foregroundMuted }} />
-          <Text style={{ flex: 1, color: c.foreground, fontSize: 15, lineHeight: 24 }}>{plain(bullet[2] ?? "")}</Text>
+          <Text style={{ flex: 1, color: c.foreground, fontSize: 15, lineHeight: 24 }}>{plain(text)}</Text>
         </View>,
       );
-    } else out.push(<Text key={`p${i}`} style={{ color: c.foreground, fontSize: 15, lineHeight: 24 }}>{plain(line)}</Text>);
+    } else {
+      // Source files wrap at 80 or 100 columns: lines up to the next blank, bullet or table are one paragraph.
+      let text = line.trim();
+      while (i + 1 < lines.length && isContinuation(lines[i + 1] ?? "")) text += ` ${(lines[++i] ?? "").trim()}`;
+      out.push(<Text key={`p${i}`} style={{ color: c.foreground, fontSize: 15, lineHeight: 24 }}>{plain(text)}</Text>);
+    }
     i += 1;
   }
-  return <View style={{ gap: 6 }}>{out}</View>;
+  return <View style={{ gap: 10 }}>{out}</View>;
+}
+
+/** A line that carries on the paragraph above: not blank, not a bullet, heading, table or fence. */
+export function isContinuation(line: string): boolean {
+  if (line.trim() === "") return false;
+  return !/^\s*(?:[-*+]|\d+[.)])\s+/.test(line) && !/^#{1,6}\s/.test(line) && !/^\s*\|/.test(line) && !/^\s*(```|~~~)/.test(line);
 }
 
 /** The template's extra sections by kind. */

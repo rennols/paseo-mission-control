@@ -2,7 +2,7 @@ import { mkdtemp, readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { approveSpec, buildProjectSpecs, parseSpec, resolveQuestions, storyTitle, withStatus, type SpecInput } from "../server/specs/model";
+import { approveSpec, buildProjectSpecs, isServesLine, parseSpec, resolveQuestions, storyTitle, withStatus, type SpecInput } from "../server/specs/model";
 import { readFrontMatter } from "../server/queue/plan";
 import { createSpecs } from "../server/specs/specs";
 import type { QueueSnapshot } from "../shared/queue";
@@ -291,6 +291,13 @@ Chips show the label colour and name.
 `;
 
 describe("Ren's spec template", () => {
+  it("reads the Serves line in bold, italic, bullet and sentence forms", () => {
+    for (const line of ["Serves: US-01.", "**Serves:** US-01, US-02", "- **Serves**: US-01", "_Serves_ US-01", "Members add labels. Serves: US-01."]) expect(isServesLine(line)).toBe(true);
+    for (const line of ["Members serve the board.", "Observes US-01 indirectly"]) expect(isServesLine(line)).toBe(false);
+    const bold = parseSpec("SPEC-1205-labels.md", TEMPLATE.replace("Serves: US-01.", "**Serves:** US-01.").replace("Serves: US-02.", "- *Serves:* US-02"));
+    expect(bold.requirements.map((fr) => fr.serves)).toEqual([["US-01"], ["US-02"]]);
+  });
+
   it("reads front matter links, the US table, FR and UI blocks, the AC table and the open rows", () => {
     const spec = parseSpec("SPEC-1205-labels.md", TEMPLATE);
     expect(spec.template).toBe(true);

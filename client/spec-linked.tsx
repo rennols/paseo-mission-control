@@ -159,22 +159,98 @@ function FileLink({ theme, open, path, line, label }: { theme: PluginTheme; open
   );
 }
 
+
+function FileChipBody({ theme, icon, label, hovered }: { theme: PluginTheme; icon: IconName; label: string; hovered: boolean }) {
+  const c = theme.colors;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 26, paddingHorizontal: 8, borderRadius: 7, backgroundColor: hovered ? tint(c.foreground, 0.06) : "transparent" }}>
+      <LineIcon name={icon} size={12} color={c.foregroundMuted} />
+      <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "500" }}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+function OpenableFileChip({ theme, workspaceId, path, icon, label, openWorkspace }: { theme: PluginTheme; workspaceId: string; path: string; icon: IconName; label: string; openWorkspace: (workspaceId: string) => void }) {
+  const layout = useWorkspaceLayout(workspaceId);
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={`${label}: open ${path} in Paseo`}
+      onPress={() => {
+        try {
+          layout.open({ panelId: "paseo/file", params: { path } });
+          openWorkspace(workspaceId);
+        } catch {
+          // The workspace isn't loaded on this client yet.
+        }
+      }}
+    >
+      {({ hovered }: { pressed: boolean; hovered?: boolean }) => <FileChipBody theme={theme} icon={icon} label={label} hovered={Boolean(hovered)} />}
+    </Pressable>
+  );
+}
+
+/**
+ * The spec's linked files (brief, PRD, contract, design system) as short named links. The path is
+ * the link's label for screen readers; on screen the name is enough. Opens in Paseo's file tab
+ * where the client can, otherwise it only names the file.
+ */
+export function SpecFiles({ theme, meta, open, showDesignSystem }: { theme: PluginTheme; meta: SpecEntry["meta"]; open: FileOpen; showDesignSystem: boolean }) {
+  const files: { icon: IconName; label: string; path: string }[] = [];
+  if (meta.brief) files.push({ icon: "file", label: "Brief", path: meta.brief });
+  if (meta.prd) files.push({ icon: "files", label: "PRD", path: meta.prd });
+  if (meta.contract) files.push({ icon: "arrow-left-right", label: "Contract", path: meta.contract });
+  if (meta.designSystem && showDesignSystem) files.push({ icon: "columns-3", label: "Design system", path: meta.designSystem });
+  if (files.length === 0) return null;
+  const openable = Boolean(open.workspaceId && open.openWorkspace && typeof useWorkspaceLayout === "function");
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexWrap: "wrap", justifyContent: "flex-end" }}>
+      {files.map((file) =>
+        openable ? (
+          <OpenableFileChip key={file.label} theme={theme} workspaceId={open.workspaceId as string} path={file.path} icon={file.icon} label={file.label} openWorkspace={open.openWorkspace as (workspaceId: string) => void} />
+        ) : (
+          <View key={file.label} accessible accessibilityLabel={`${file.label}: ${file.path}`}>
+            <FileChipBody theme={theme} icon={file.icon} label={file.label} hovered={false} />
+          </View>
+        ),
+      )}
+    </View>
+  );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Stories: the trace
 // ---------------------------------------------------------------------------------------------
 
-/** An acceptance id as a chip; a gap on it adds its decision shape, an orphan a triangle. */
-function AcChip({ theme, id, gap, orphan = false }: { theme: PluginTheme; id: string; gap: SpecGap | null; orphan?: boolean }) {
+/**
+ * An acceptance id as a chip; a gap on it adds its decision shape, an orphan a triangle, a line with
+ * a "How it is proven" cell a check, an unproven one an empty ring. Shape first, never colour alone.
+ */
+function AcChip({ theme, id, gap, orphan = false, proven = null }: { theme: PluginTheme; id: string; gap: SpecGap | null; orphan?: boolean; proven?: boolean | null }) {
   const c = theme.colors;
   const open = gap !== null && (gap.decision === "owner" || gap.decision === null);
   const warn = open || orphan;
   return (
     <View
       accessible
-      accessibilityLabel={`${id}${open ? ", gap to decide" : gap ? `, gap ${gap.decisionText ?? ""}` : ""}${orphan ? ", serves no story" : ""}`}
+      accessibilityLabel={`${id}${open ? ", gap to decide" : gap ? `, gap ${gap.decisionText ?? ""}` : ""}${orphan ? ", serves no story" : ""}${proven === true ? ", proven" : proven === false ? ", not proven yet" : ""}`}
       style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 24, paddingHorizontal: 8, borderRadius: 12, borderWidth: 1, borderColor: warn ? c.statusWarning : c.border, backgroundColor: c.surface0 }}
     >
-      {open ? <DecideMark color={c.statusWarning} size={10} /> : orphan ? <LineIcon name="triangle-alert" size={11} color={c.statusWarning} /> : gap ? <DecisionMark theme={theme} decision={gap.decision} size={10} /> : null}
+      {open ? (
+        <DecideMark color={c.statusWarning} size={10} />
+      ) : orphan ? (
+        <LineIcon name="triangle-alert" size={11} color={c.statusWarning} />
+      ) : gap ? (
+        <DecisionMark theme={theme} decision={gap.decision} size={10} />
+      ) : proven === true ? (
+        <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: c.statusSuccess, alignItems: "center", justifyContent: "center" }}>
+          <LineIcon name="check" size={8} color={c.surface0} />
+        </View>
+      ) : proven === false ? (
+        <View style={{ width: 10, height: 10, borderRadius: 5, borderWidth: 1.5, borderColor: c.foregroundMuted }} />
+      ) : null}
       <Text style={{ color: warn ? c.statusWarning : c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{id}</Text>
     </View>
   );
@@ -193,7 +269,7 @@ function TraceView({ theme, spec, linked, compact, narrow }: { theme: PluginThem
   const gapFor = (row: TraceRow, ref: string) => row.gaps.find((gap) => gap.ref?.toUpperCase() === ref.toUpperCase()) ?? null;
   const cellStyle = { paddingVertical: 14, borderTopWidth: 1, borderTopColor: c.border, flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 6, alignItems: "center" as const, minHeight: 64 };
   const none = <Text style={{ color: c.border, fontSize: FONT.meta }}>–</Text>;
-  const acceptCell = (row: TraceRow) => (row.accept.length > 0 ? row.accept.map((at) => <AcChip key={at} theme={theme} id={acId(at)} gap={gapFor(row, acId(at))} />) : <IdChip theme={theme} id="no acceptance" tone="warn" />);
+  const acceptCell = (row: TraceRow) => (row.accept.length > 0 ? row.accept.map((at) => <AcChip key={at} theme={theme} id={acId(at)} gap={gapFor(row, acId(at))} proven={Boolean(spec.acceptProof?.[at])} />) : <IdChip theme={theme} id="no acceptance" tone="warn" />);
   const opsCell = (row: TraceRow) =>
     row.ops.length > 0
       ? row.ops.map((op) => (
