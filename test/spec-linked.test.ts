@@ -134,6 +134,32 @@ components:
     expect(parsed.sections).toEqual([{ title: "Label", line: 14 }]);
   });
 
+  it("reads a call from its heading block, not from the first place it is mentioned", () => {
+    const text = [
+      "# Contract: SPEC-1001 Sign-in",
+      "## Migrations",
+      "Then confirm `GET /api/auth/setup` answers.",
+      "## API",
+      "### GET /api/auth/setup",
+      "",
+      "- **Purpose:** tell UI-01 whether setup is complete, before and after",
+      "  setup (FR-01, SPEC-2001 FR-04).",
+      "- **Errors:** 500.",
+      "",
+      "### GET /api/session (changed)",
+      "",
+      "- **Purpose:** UI-06 is shown only to the administrator (FR-08; AC-11).",
+      "## Error codes",
+      "| `UNAVAILABLE` | 503 | every route and `POST /api/auth/sign-out` |",
+    ].join("\n");
+    const parsed = parseContract(text, "c.md");
+    expect(parsed.ops).toEqual([
+      { method: "GET", path: "/api/auth/setup", summary: "tell UI-01 whether setup is complete, before and after setup", line: 5, uses: ["FR-01", "UI-01"], change: null },
+      { method: "GET", path: "/api/session", summary: "UI-06 is shown only to the administrator", line: 11, uses: ["FR-08", "AC-11", "UI-06"], change: "changed" },
+    ]);
+    expect(parsed.sections.map((section) => section.title)).toEqual(["Contract: SPEC-1001 Sign-in", "Migrations", "API", "Error codes"]);
+  });
+
   it("reads Markdown contracts and links calls to the spec", () => {
     const parsed = parseContract("# Labels API\n\n## Create\n\n`POST /labels` makes a label.\n\n## Rename\n\nPATCH /labels/:id\n", "labels.md");
     expect(parsed.ops.map((op) => `${op.method} ${op.path}`)).toEqual(["POST /labels", "PATCH /labels/:id"]);
@@ -249,7 +275,7 @@ describe("the part tabs and the to-settle ribbon", () => {
   } as unknown as SpecEntry;
   const linked: SpecLinked = {
     workspaceId: null,
-    contract: { path: "docs/labels.md", exists: true, ops: [{ method: "POST", path: "/labels", summary: null, line: 3, uses: ["AC-01"] }, { method: "DELETE", path: "/labels/:id", summary: null, line: 9, uses: [] }], sections: [], approvedOn: "2026-12-02", commits: [], uncommitted: true, error: null },
+    contract: { path: "docs/labels.md", exists: true, ops: [{ method: "POST", path: "/labels", summary: null, line: 3, uses: ["AC-01"], change: null }, { method: "DELETE", path: "/labels/:id", summary: null, line: 9, uses: [], change: null }], sections: [], approvedOn: "2026-12-02", commits: [], uncommitted: true, error: null },
     design: [],
     gapsFile: "docs/KNOWN-GAPS.md",
     gapsExists: true,
