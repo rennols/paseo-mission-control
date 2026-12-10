@@ -3,7 +3,7 @@
  * settings, RPC handlers and SDK calls. When Paseo's experimental plugin API changes, this is the
  * file that changes.
  *
- * Built and checked against @getpaseo/plugin 0.19.1, and still runs on 0.17.4. See paseo-plugin.json
+ * Built and checked against @getpaseo/plugin 0.20.3, and still runs on 0.17.4. See paseo-plugin.json
  * for the supported range.
  *
  * Rules enforced here, so features don't have to remember them:
