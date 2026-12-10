@@ -10,7 +10,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import * as HostUi from "@getpaseo/plugin/client/ui";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import { specDesignFile, type DesignFrame, type SpecEntry } from "../shared/specs";
 import { FONT, LineIcon, MONO, tint } from "./parts";
@@ -228,7 +228,9 @@ export interface ViewerItem {
 
 /**
  * The full-page viewer. `openFile` opens the file in Paseo where the client can (null hides it).
- * Esc-free by design: the ✕ and the back gesture of the host close it.
+ * The ✕ and the back gesture of the host close it. "Full screen" hides the
+ * chrome and, where the client is a browser, also asks it for real full screen.
+ * Esc leaves full screen (it never closes the viewer).
  */
 export function DesignViewer({ theme, spec, items, index, onIndex, onClose, compact, openFile }: { theme: PluginTheme; spec: SpecEntry; items: ViewerItem[]; index: number; onIndex: (index: number) => void; onClose: () => void; compact: boolean; openFile: ((path: string) => void) | null }) {
   const c = theme.colors;
@@ -236,14 +238,35 @@ export function DesignViewer({ theme, spec, items, index, onIndex, onClose, comp
   const [device, setDevice] = useState<Device>(compact ? "phone" : "desktop");
   const [scale, setScale] = useState<"fit" | "actual">("fit");
   const [stage, setStage] = useState({ width: 0, height: 0 });
+  const [full, setFull] = useState(false);
+  const root = useRef<View>(null);
   useEffect(() => setScale("fit"), [index]);
+  useEffect(() => {
+    if (!full) return;
+    const node = root.current as unknown as WebNode | null;
+    const doc = webDocument();
+    if (node?.requestFullscreen && doc && !doc.fullscreenElement) node.requestFullscreen().catch(() => undefined);
+    const onKey = (event: { key: string }) => {
+      if (event.key === "Escape") setFull(false);
+    };
+    const onChange = () => {
+      if (doc && !doc.fullscreenElement) setFull(false);
+    };
+    doc?.addEventListener("keydown", onKey);
+    doc?.addEventListener("fullscreenchange", onChange);
+    return () => {
+      doc?.removeEventListener("keydown", onKey);
+      doc?.removeEventListener("fullscreenchange", onChange);
+      if (doc?.fullscreenElement) doc.exitFullscreen?.().catch(() => undefined);
+    };
+  }, [full]);
   if (!item) return null;
   const html = item.frame.kind === "html";
   const prev = () => onIndex((index - 1 + items.length) % items.length);
   const next = () => onIndex((index + 1) % items.length);
   const title = (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1, minWidth: 0 }}>
-      {item.frame.ui ? <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 12, fontWeight: "600" }}>{item.frame.ui}</Text> : null}
+      {item.frame.ui ? <Text numberOfLines={1} style={{ flexShrink: 0, color: c.foregroundMuted, fontFamily: MONO, fontSize: 12, fontWeight: "600" }}>{item.frame.ui}</Text> : null}
       <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: compact ? 14 : 15, fontWeight: "700" }}>{item.title}</Text>
       <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{compact ? `${index + 1}/${items.length}` : `${index + 1} of ${items.length}`}</Text>
     </View>
@@ -262,7 +285,7 @@ export function DesignViewer({ theme, spec, items, index, onIndex, onClose, comp
       style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: c.surface1, alignItems: "center", justifyContent: "center" }}
       onLayout={(event) => setStage({ width: Math.floor(event.nativeEvent.layout.width), height: Math.floor(event.nativeEvent.layout.height) })}
     >
-      <DesignCanvas key={`${item.frame.path}|${device}`} theme={theme} spec={spec} frame={item.frame} width={Math.max(0, stage.width - (compact ? 24 : 96))} height={Math.max(0, stage.height - (compact ? 24 : 88))} device={device} scale={scale} interactive />
+      <DesignCanvas key={`${item.frame.path}|${device}`} theme={theme} spec={spec} frame={item.frame} width={Math.max(0, stage.width - (compact ? 24 : full ? 120 : 96))} height={Math.max(0, stage.height - (compact ? 24 : full ? 32 : 88))} device={device} scale={scale} interactive />
       {!compact && items.length > 1 ? (
         <>
           <View style={{ position: "absolute", left: 16, top: "50%", marginTop: -19 }}>
@@ -273,7 +296,7 @@ export function DesignViewer({ theme, spec, items, index, onIndex, onClose, comp
           </View>
         </>
       ) : null}
-      {!compact ? (
+      {!compact && !full ? (
         <View style={{ position: "absolute", bottom: 14, left: 16, right: 16, flexDirection: "row", alignItems: "center" }}>
           <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
             <LineIcon name={html ? "code-xml" : "image"} size={12} color={c.foregroundMuted} />
@@ -290,8 +313,23 @@ export function DesignViewer({ theme, spec, items, index, onIndex, onClose, comp
   );
   const serves = item.serves.length > 0 ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>{item.serves.map((id) => <IdChip key={id} theme={theme} id={id} />)}</View> : null;
   const label = { color: c.foregroundMuted, fontSize: 12, fontWeight: "600" as const, marginBottom: 8 };
+  const fullButton = <IconBox theme={theme} icon={full ? "minimize-2" : "maximize-2"} label={full ? "Exit full screen" : "Full screen"} onPress={() => setFull((on) => !on)} size={compact ? 32 : 34} />;
+  if (full) {
+    return (
+      <View ref={root} accessibilityViewIsModal style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, zIndex: 60, backgroundColor: c.surface1 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: compact ? 8 : 12, height: compact ? 48 : 50, paddingHorizontal: compact ? 10 : 16, borderBottomWidth: 1, borderBottomColor: c.border, backgroundColor: c.surface0 }}>
+          {title}
+          <View style={{ flex: 1 }} />
+          {devices}
+          {compact ? null : <Seg theme={theme} value={scale} onChange={setScale} options={[{ key: "fit", label: "Fit" }, { key: "actual", label: "100%" }]} />}
+          {fullButton}
+        </View>
+        <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>{canvas}</View>
+      </View>
+    );
+  }
   return (
-    <View accessibilityViewIsModal style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, zIndex: 60, backgroundColor: c.surface0 }}>
+    <View ref={root} accessibilityViewIsModal style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, zIndex: 60, backgroundColor: c.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: compact ? 8 : 12, height: compact ? 52 : 58, paddingHorizontal: compact ? 10 : 18, borderBottomWidth: 1, borderBottomColor: c.border }}>
         {compact ? <IconBox theme={theme} icon="x" label="Close the preview" onPress={onClose} size={32} /> : null}
         {title}
@@ -303,6 +341,7 @@ export function DesignViewer({ theme, spec, items, index, onIndex, onClose, comp
             <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600" }}>Open file</Text>
           </Pressable>
         ) : null}
+        {fullButton}
         {compact ? null : <IconBox theme={theme} icon="x" label="Close the preview" onPress={onClose} />}
       </View>
       <View style={{ flex: 1, flexDirection: "row", minHeight: 0 }}>
@@ -366,4 +405,17 @@ export function DesignViewer({ theme, spec, items, index, onIndex, onClose, comp
       ) : null}
     </View>
   );
+}
+
+/** The bits of the DOM used for browser full screen; absent on native clients. */
+type WebNode = { requestFullscreen?: () => Promise<void> };
+type WebDocument = {
+  fullscreenElement: unknown;
+  exitFullscreen?: () => Promise<void>;
+  addEventListener(type: string, listener: (event: { key: string }) => void): void;
+  removeEventListener(type: string, listener: (event: { key: string }) => void): void;
+};
+function webDocument(): WebDocument | null {
+  const doc = (globalThis as { document?: WebDocument }).document;
+  return doc && typeof doc.addEventListener === "function" ? doc : null;
 }
