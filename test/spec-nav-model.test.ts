@@ -22,11 +22,12 @@ describe("spec navigator", () => {
     spec("SPEC-1202-d.md", { stage: "needs", stageSince: 9 }),
     spec("SPEC-1203-e.md", { status: "review", stage: "pr", stageSince: 1 }),
     spec("SPEC-1204-labels.md", { status: "draft" }),
+    spec("SPEC-1205-f.md", { status: "review" }),
   ];
   const projects = [project(specs)];
 
   it("lists what needs you and what is being built", () => {
-    expect(needsYou(projects).map((item) => item.spec.num)).toEqual(["1202"]);
+    expect(needsYou(projects).map((item) => item.spec.num)).toEqual(["1202", "1205"]);
     expect(working(projects).map((item) => item.spec.num)).toEqual(["1201", "1203"]);
     expect(firstSpec(projects)).toBe("p:SPEC-1202-d.md");
   });
@@ -35,9 +36,9 @@ describe("spec navigator", () => {
     const groups = modules(specs);
     expect(groups.map((group) => [group.scope, group.specs.length, group.finished, group.attention])).toEqual([
       ["11", 2, true, false],
-      ["12", 4, false, true],
+      ["12", 5, false, true],
     ]);
-    expect(counts(specs)).toMatchObject({ done: 2, draft: 1, approved: 1, implementing: 1, review: 1 });
+    expect(counts(specs)).toMatchObject({ done: 2, draft: 1, approved: 1, implementing: 1, review: 2 });
   });
 
   it("searches every word across id, title and project", () => {

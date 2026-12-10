@@ -10,33 +10,49 @@ import { useMemo, useState } from "react";
 import { Pressable, TextInput as RNTextInput, Text, View } from "react-native";
 import { SPEC_STAGE_LABEL, SPEC_STATUS_LABEL, isClosed, type SpecEntry, type SpecProject, type SpecStatus } from "../shared/specs";
 import { FONT, LineIcon, MONO, formatElapsed, tint } from "./parts";
-import { ProjectDot, ProjectTag, SpecGlyph, StageGlyph, Warn, specPalette } from "./spec-parts";
+import { ProjectDot, ProjectTag, SpecGlyph, StageGlyph, Warn } from "./spec-parts";
 import { counts, modules, needsYou, search, working, type Module, type NavItem } from "./spec-nav-model";
 
 const BAR_ORDER: SpecStatus[] = ["done", "implementing", "approved", "review", "draft", "cancelled"];
 
+/** How much is finished, in one tone: no colour key to learn. The words are in its label. */
 function Bar({ theme, specs, width }: { theme: PluginTheme; specs: readonly SpecEntry[]; width?: number }) {
   const c = theme.colors;
-  const palette = specPalette(theme);
   const total = specs.length;
   const n = counts(specs);
-  const color: Record<SpecStatus, string> = {
-    done: palette.done,
-    review: tint(c.foreground, 0.22),
-    implementing: palette.implementing,
-    approved: tint(c.foreground, 0.35),
-    draft: tint(c.foreground, 0.14),
-    cancelled: tint(c.foreground, 0.1),
-  };
+  const finished = specs.filter((spec) => isClosed(spec.status)).length;
   return (
     <View
       accessible
       accessibilityLabel={BAR_ORDER.filter((status) => n[status] > 0).map((status) => `${n[status]} ${SPEC_STATUS_LABEL[status].toLowerCase()}`).join(", ")}
-      style={{ flexDirection: "row", height: 4, borderRadius: 2, overflow: "hidden", backgroundColor: c.surface2, width, flex: width ? undefined : 1, gap: 1 }}
+      style={{ flexDirection: "row", height: 5, borderRadius: 3, overflow: "hidden", backgroundColor: c.surface2, width, flex: width ? undefined : 1 }}
     >
-      {total === 0 ? null : BAR_ORDER.filter((status) => n[status] > 0).map((status) => <View key={status} style={{ flex: n[status], backgroundColor: color[status] }} />)}
+      {total === 0 ? null : <View style={{ flex: finished, borderRadius: 3, backgroundColor: c.foregroundMuted }} />}
+      {total === 0 ? null : <View style={{ flex: total - finished }} />}
     </View>
   );
+}
+
+/** Why a spec needs you, as a shape: a speech bubble with its count, or a tick to approve. */
+function Reason({ theme, spec }: { theme: PluginTheme; spec: SpecEntry }) {
+  const c = theme.colors;
+  if (spec.stage) return null;
+  if (spec.questionCount > 0) {
+    return (
+      <View accessible accessibilityLabel={`${spec.questionCount} open questions`} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+        <LineIcon name="message-square" size={12} color={c.foreground} />
+        <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{spec.questionCount}</Text>
+      </View>
+    );
+  }
+  if (spec.status === "review") {
+    return (
+      <View accessible accessibilityLabel="Ready for you to approve">
+        <LineIcon name="check" size={13} color={c.foreground} />
+      </View>
+    );
+  }
+  return null;
 }
 
 function Section({ theme, title, count }: { theme: PluginTheme; title: string; count?: number }) {
@@ -79,12 +95,7 @@ function SpecRow({ theme, item, selected, onPress, now, indent = 0, showProject 
         {spec.title}
       </Text>
       {right ? <Text style={{ color: spec.stage === "needs" ? c.statusDanger : c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{right}</Text> : null}
-      {questions ? (
-        <View accessible accessibilityLabel={`${questions} open questions`} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-          <LineIcon name="message-square" size={11} color={c.foregroundMuted} />
-          <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{questions}</Text>
-        </View>
-      ) : null}
+      {questions || spec.status === "review" ? <Reason theme={theme} spec={spec} /> : null}
     </Pressable>
   );
 }

@@ -158,10 +158,10 @@ describe("design", () => {
   });
 });
 
-import { partTiles, readyChecks, traceRows } from "../client/spec-linked-model";
+import { nextStep, partTabs, settleItems, traceRows } from "../client/spec-linked-model";
 import type { SpecEntry, SpecLinked } from "../shared/specs";
 
-describe("the parts strip", () => {
+describe("the part tabs and the to-settle ribbon", () => {
   const spec = {
     stories: ["As a member, I want to add a label, so that I sort work", "As an admin, I want to rename a label, so that names stay current", "As a viewer, I want to filter, so that I see my work"],
     storyIds: ["US-01", "US-02", "US-03"],
@@ -198,13 +198,41 @@ describe("the parts strip", () => {
     expect(rows[1]?.gaps.map((gap) => gap.ref)).toEqual(["AC-02"]);
   });
 
-  it("points out what stands between the spec and building it", () => {
-    const states = Object.fromEntries(readyChecks(spec, linked).map((check) => [check.key, check.state]));
-    expect(states).toEqual({ stories: "warn", acceptance: "part", contract: "warn", design: "part", doc: "ok", gaps: "warn" });
-    const tiles = partTiles(spec, linked);
-    expect(tiles.map((tile) => tile.key)).toEqual(["stories", "acceptance", "contract", "design", "gaps", "changelog"]);
-    expect(tiles.find((tile) => tile.key === "contract")?.detail).toBe("changed");
-    expect(tiles.find((tile) => tile.key === "gaps")?.detail).toBe("1 to decide");
+  it("lists what is left to settle once, each with where to fix it", () => {
+    const items = settleItems({ ...spec, status: "implementing" } as SpecEntry, linked);
+    expect(items.map((item) => [item.kind, item.ref, item.label])).toEqual([
+      ["decide", "AC-02", "gap to decide"],
+      ["warn", null, "Contract changed after approval"],
+      ["warn", "US-03", "has no acceptance"],
+      ["warn", "AC-03", "serves no story"],
+      ["warn", "UI-02", "not drawn"],
+    ]);
+    expect(items[0]?.to).toEqual({ part: "gaps" });
+    expect(settleItems({ ...spec, status: "done" } as SpecEntry, linked)).toEqual([]);
+  });
+
+  it("puts a count and at most one mark on each part tab", () => {
+    const tabs = partTabs({ ...spec, status: "implementing" } as SpecEntry, linked);
+    expect(tabs.map((tab) => [tab.key, tab.count, tab.mark])).toEqual([
+      ["doc", "", null],
+      ["stories", "3", "warn"],
+      ["acceptance", "3", "warn"],
+      ["contract", "2", "warn"],
+      ["design", "1/2", "warn"],
+      ["gaps", "1", "decide"],
+      ["changelog", "", null],
+    ]);
+  });
+
+  it("names the owner's next step", () => {
+    const at = (status: string, extra: Partial<SpecEntry> = {}, links: SpecLinked | null = linked, proposal = false) => nextStep({ ...spec, status, ...extra } as SpecEntry, links, proposal)?.label ?? null;
+    expect(at("implementing", {}, linked, true)).toBe("See proposed changes");
+    expect(at("draft", { questions: [{ id: "O-01" }, { id: "O-02" }] } as never)).toBe("Answer 2 questions");
+    expect(at("implementing")).toBe("Decide 1 gap");
+    expect(at("draft", {}, null)).toBe("Review spec");
+    expect(at("review", {}, null)).toBe("Approve");
+    expect(at("approved", {}, null)).toBeNull();
+    expect(at("done")).toBeNull();
   });
 });
 

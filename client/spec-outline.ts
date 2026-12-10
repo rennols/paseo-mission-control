@@ -15,7 +15,10 @@ type Extras = { scope: string | null; data: string | null; risks: string | null 
 
 /** The sections the reading view draws, in order. */
 export function outline(spec: SpecEntry, extras: Extras): OutlineItem[] {
-  const out: OutlineItem[] = [{ key: "goal", title: spec.template ? "Problem and outcome" : "Goal", count: null }];
+  // Open questions come first: answering them is the next thing to do on a draft.
+  const out: OutlineItem[] = [];
+  if (spec.questions.length > 0) out.push({ key: "questions", title: "Open questions", count: spec.questions.length });
+  out.push({ key: "goal", title: spec.template ? "Problem and outcome" : "Goal", count: null });
   if (extras.scope) out.push({ key: "scope", title: extras.scope, count: null });
   out.push({ key: "stories", title: "User stories", count: spec.stories.length });
   if (spec.requirements.length > 0) out.push({ key: "requirements", title: "Functional requirements", count: spec.requirements.length });
@@ -23,7 +26,6 @@ export function outline(spec: SpecEntry, extras: Extras): OutlineItem[] {
   if (spec.surfaces.length > 0) out.push({ key: "ui", title: "UI design", count: spec.surfaces.length });
   out.push({ key: "acceptance", title: "Acceptance criteria", count: spec.acceptance.length });
   if (extras.risks) out.push({ key: "risks", title: extras.risks, count: null });
-  if (spec.questions.length > 0) out.push({ key: "questions", title: spec.template ? "Open questions" : "Open questions", count: spec.questions.length });
   if (spec.decisions.length > 0) out.push({ key: "decisions", title: spec.template ? "Resolved" : "Decisions", count: spec.decisions.length });
   out.push({ key: "order", title: "Order", count: null });
   return out;

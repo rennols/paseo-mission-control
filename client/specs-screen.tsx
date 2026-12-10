@@ -13,7 +13,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { specDetail, specReviewsWatch, specsWatch, type ChatWho, type SpecEntry, type SpecProject, type SpecReview, type SpecsSnapshot } from "../shared/specs";
 import { FONT, ScreenState } from "./parts";
-import { SpecChatPanel, useSpecChat } from "./spec-chat";
+import { AgentStrip, SpecChatPanel, useSpecChat } from "./spec-chat";
 import { SpecMap } from "./spec-map";
 import { firstSpec } from "./spec-nav-model";
 import { SpecNav } from "./spec-nav";
@@ -61,6 +61,9 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
   const [showMap, setShowMap] = useState(false);
   const [phoneTab, setPhoneTab] = useState<"spec" | "chat">("spec");
   const [whoChoice, setWhoChoice] = useState<Record<string, ChatWho>>({});
+  // On a desk the chat folds to a strip of agents; it opens when you press one or when the agent
+  // has something for you (a proposal to read or a permission waiting).
+  const [chatOpen, setChatOpen] = useState(false);
 
   const projects = snapshot?.projects ?? [];
   const byKey = useMemo(() => new Map<string, Item>(projects.flatMap((project) => project.specs.map((spec) => [spec.key, { spec, project }] as const))), [projects]);
@@ -69,6 +72,13 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
   const defaultWho: ChatWho = current?.spec.agentId && (current.spec.status === "implementing" || current.spec.status === "review") ? "build" : "spec";
   const who = (selected && whoChoice[selected]) || defaultWho;
   const chat = useSpecChat(selected, who);
+
+  const wants = chat ? `${chat.key}:${chat.proposal?.id ?? ""}:${chat.pending ?? 0}` : "";
+  useEffect(() => {
+    if (chat && (chat.proposal || chat.pending)) setChatOpen(true);
+    // Only a new proposal or permission opens it; closing it again sticks until the next one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wants]);
 
   // A desk opens on the spec that most needs you.
   useEffect(() => {
@@ -139,6 +149,7 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
           setMode("changes");
           setPhoneTab("spec");
         }}
+        onClose={compact ? null : () => setChatOpen(false)}
       />
     ) : null;
 
@@ -169,12 +180,26 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
   }
 
   // The review has its own side column; the chat stays one click away in the header.
-  const margin = mode === "review" || mode === "questions" || mode === "edit" ? null : chatPanel;
+  const side = mode === "review" || mode === "questions" || mode === "edit" ? false : true;
+  const strip =
+    current && full ? (
+      <AgentStrip
+        theme={theme}
+        chat={chat}
+        hasBuild={Boolean(chat?.hasBuild || full.agentId)}
+        who={who}
+        onOpen={(next) => {
+          setWhoChoice((prev) => ({ ...prev, [current.spec.key]: next }));
+          setChatOpen(true);
+        }}
+      />
+    ) : null;
+  const margin = !side ? null : chatOpen ? chatPanel : strip;
   return (
     <View style={{ flex: 1, flexDirection: "row", backgroundColor: c.surface0 }}>
       <View style={{ width: 290, borderRightWidth: 1, borderRightColor: c.border, backgroundColor: c.surface1 }}>{nav}</View>
       <View style={{ flex: 1, minWidth: 0 }}>{showMap ? <SpecMap theme={theme} projects={projects} selected={selected} onSelect={select} /> : page ?? empty}</View>
-      {margin && !showMap ? <View style={{ width: 330, borderLeftWidth: 1, borderLeftColor: c.border }}>{margin}</View> : null}
+      {margin && !showMap ? chatOpen ? <View style={{ width: 400, borderLeftWidth: 1, borderLeftColor: c.border, backgroundColor: c.surface0 }}>{margin}</View> : margin : null}
     </View>
   );
 }
