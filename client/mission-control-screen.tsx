@@ -1,11 +1,13 @@
 /**
- * The Mission Control screen: five tabs, Live, Specs, Office, Queue and Review inbox (PRD: Mission
+ * The Mission Control screen. With the Layout setting "Specs only" on (the default) it is the Specs
+ * tab alone, with no tab bar. Otherwise five tabs, Live, Specs, Office, Queue and Review inbox (PRD: Mission
  * Control screen; Office added 2026-11-26, Specs 2026-12-01). The tab labels carry the queued and ready-for-review counts the server pushes on
  * `work.count.watch`. Open on a tab with the screen param `tab` ("live", "specs", "office", "queue" or "inbox").
  */
-import { useSubscription, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useSettings, useSubscription, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { layoutSettings } from "../shared/layout";
 import { needsCountWatch } from "../shared/live";
 import { workCountWatch } from "../shared/queue";
 import { InboxScreen } from "./inbox-screen";
@@ -19,6 +21,20 @@ import { SpecsScreen } from "./specs-screen";
 type Tab = "live" | "specs" | "office" | "queue" | "inbox";
 
 export function MissionControlScreen(props: PluginScreenProps) {
+  const layoutState = useSettings(layoutSettings);
+  // Until the setting loads, show Specs alone (the default) rather than flash the other tabs.
+  const specsOnly = layoutState.status === "ready" ? layoutState.values.specsOnly : true;
+  if (specsOnly) {
+    return (
+      <View style={{ flex: 1, backgroundColor: props.theme.colors.surface0 }}>
+        <SpecsScreen {...props} onShowBoard={() => undefined} />
+      </View>
+    );
+  }
+  return <AllTabs {...props} />;
+}
+
+function AllTabs(props: PluginScreenProps) {
   const { theme, layout, params } = props;
   const initial: Tab = params.tab === "specs" || params.tab === "office" || params.tab === "queue" || params.tab === "inbox" ? params.tab : "live";
   const [tab, setTab] = useState<Tab>(initial);
