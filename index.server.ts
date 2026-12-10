@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { DEFAULT_CHAT_SETTINGS, chatSettings, chatSettingsWatch, type ChatSettings } from "./shared/chat";
+import { DEFAULT_LAYOUT_SETTINGS, layoutSettings, layoutSettingsWatch, type LayoutSettings } from "./shared/layout";
 import { dismissNeed, extendTime, liveWatch, needsCountWatch, respondPermission, rowBadgesWatch, sendHint } from "./shared/live";
 import { overnightReportWatch } from "./shared/report";
 import {
@@ -145,6 +146,25 @@ export default function contribute(server: PluginServerContext) {
     log.info("settings", "Chat settings changed", { summaryCard: chat.summaryCard, quickReplies: chat.quickReplies, replies: chat.replies.length, savedPrompts: chat.savedPrompts, prompts: chat.prompts.length });
     for (const listener of chatListeners) listener(chat);
   });
+  // Layout: "Specs only" hides the other tabs and settings pages. UI only; nothing here stops.
+  let layout: LayoutSettings = DEFAULT_LAYOUT_SETTINGS;
+  const layoutListeners = new Set<(next: LayoutSettings) => void>();
+  const layoutHandle = paseo.registerSettings(layoutSettings);
+  void layoutHandle
+    .read()
+    .then((state) => {
+      if (state.status === "ready") {
+        layout = state.values;
+        for (const listener of layoutListeners) listener(layout);
+      } else log.warn("settings", "Layout settings are invalid; using defaults", state.error);
+    })
+    .catch((error: unknown) => log.error("settings", "Could not read layout settings", error));
+  const stopLayoutSettings = layoutHandle.subscribe((next) => {
+    if (next.status !== "ready") return;
+    layout = next.values;
+    log.info("settings", "Layout settings changed", layout);
+    for (const listener of layoutListeners) listener(layout);
+  });
   const radar = createRadar(paseo, registry, needs, store, () => settings.collisionRadar, log);
   const summaries = createSummaryService(
     paseo,
@@ -246,6 +266,13 @@ export default function contribute(server: PluginServerContext) {
     send(chat);
     chatListeners.add(send);
     signal.addEventListener("abort", () => chatListeners.delete(send), { once: true });
+  });
+  paseo.handle(layoutSettingsWatch, (_input, { paseo: api, push, signal }) => {
+    paseo.capture(api);
+    const send = (next: LayoutSettings) => push({ specsOnly: next.specsOnly });
+    send(layout);
+    layoutListeners.add(send);
+    signal.addEventListener("abort", () => layoutListeners.delete(send), { once: true });
   });
   paseo.handle(respondPermission, async (input, { paseo: api }) => {
     paseo.capture(api);
@@ -429,6 +456,8 @@ export default function contribute(server: PluginServerContext) {
     stopSettings();
     stopChatSettings();
     chatListeners.clear();
+    stopLayoutSettings();
+    layoutListeners.clear();
     activity.stop();
     feed.stop();
     await hosts.stop();

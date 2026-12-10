@@ -13,6 +13,15 @@ into one expandable row (Settings → Chat → Chat display: "Collapse tool call
 A plugin timeline transformer sees one call at a time, so it could not fold a run, and replacing calls
 with plugin rows would break Paseo's own folding.
 
+## Specs only (default)
+
+Since 2026-12-10 Mission Control opens on the Specs tab alone: spec-driven development is the focus.
+The Live, Office, Queue and Review tabs, the sidebar's "need you" badge and the Watchdog and Queue
+settings pages are hidden. This hides UI only. The watchdog, queue dispatcher, review inbox, collision
+radar and chat add-ons (summary card, test and edit cards, reply pills, `/p`, branch badges) keep
+running. To bring everything back, open Settings → Plugins → Mission Control → Layout and turn off
+"Specs only" (`shared/layout.ts`, host-scoped, saved per host).
+
 ## Layout
 
 | Path | Runs in | Purpose |
