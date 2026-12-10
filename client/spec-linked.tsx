@@ -14,9 +14,9 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import {
   specAsk,
-  specDesignFile,
   specGapDecide,
   specLinked,
+  type DesignFrame,
   type GapDecision,
   type SpecEntry,
   type SpecGap,
@@ -26,6 +26,7 @@ import { FONT, LineIcon, MONO, tint } from "./parts";
 import { orphanAccept, traceRows, contractChanged, type Part, type PartState, type TraceRow } from "./spec-linked-model";
 import { IdChip, StoryText, TextButton, useAction } from "./spec-parts";
 import { DecideMark } from "./spec-header";
+import { DesignTile, DesignViewer, type ViewerItem } from "./design-viewer";
 
 type IconName = Parameters<typeof LineIcon>[0]["name"];
 
@@ -509,97 +510,122 @@ function ContractView({ theme, spec, linked, open, compact }: { theme: PluginThe
 // Design
 // ---------------------------------------------------------------------------------------------
 
-function FramePreview({ theme, spec, path, kind }: { theme: PluginTheme; spec: SpecEntry; path: string; kind: "image" | "html" | "other" }) {
-  const c = theme.colors;
-  const read = useRpc(specDesignFile);
-  const [file, setFile] = useState<{ dataUrl: string | null; html: string | null; message: string } | null>(null);
-  useEffect(() => {
-    if (kind === "other") return;
-    let live = true;
-    void read({ key: spec.key, path })
-      .then((result) => live && setFile({ dataUrl: result.dataUrl, html: result.html, message: result.message }))
-      .catch((caught: unknown) => live && setFile({ dataUrl: null, html: null, message: caught instanceof Error ? caught.message : String(caught) }));
-    return () => {
-      live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spec.key, spec.editedAt, path, kind]);
-  const box = { height: 240, borderRadius: 12, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, overflow: "hidden" as const, alignItems: "center" as const, justifyContent: "center" as const };
-  const Frame = (HostUi as { HtmlFrame?: (props: { html: string; autoHeight?: false; height?: number; scrollEnabled?: boolean }) => ReactNode }).HtmlFrame;
-  if (file?.dataUrl) {
-    return (
-      <View style={box}>
-        <Image source={{ uri: file.dataUrl }} resizeMode="contain" accessibilityLabel={path} style={{ width: "100%", height: "100%" }} />
-      </View>
-    );
-  }
-  if (file?.html && Frame) {
-    return (
-      <View style={{ ...box, alignItems: "stretch" }}>
-        <Frame html={file.html} autoHeight={false} height={240} scrollEnabled />
-      </View>
-    );
-  }
+/** The ids a UI block names (US/FR/AC), for the chips under a mockup. */
+function servesOf(spec: SpecEntry, id: string | null): string[] {
+  const block = spec.surfaces.find((entry) => entry.id.toUpperCase() === (id ?? "").toUpperCase()) ?? null;
+  const text = `${block?.title ?? ""} ${block?.text ?? ""}`;
+  return [...new Set((text.match(/\b(?:US|FR|AC)-\d+\b/g) ?? []).map((entry) => entry.toUpperCase()))].slice(0, 4);
+}
+
+const surfaceTitle = (spec: SpecEntry, id: string | null) => spec.surfaces.find((entry) => entry.id.toUpperCase() === (id ?? "").toUpperCase())?.title ?? null;
+
+const uiOrder = (a: DesignFrame, b: DesignFrame) => (a.ui ?? "UI-999").localeCompare(b.ui ?? "UI-999", undefined, { numeric: true });
+
+/** The mockups the viewer pages through, in the gallery's order: files that exist, by UI block. */
+export function viewerItems(spec: SpecEntry, linked: SpecLinked | null): ViewerItem[] {
+  return [...(linked?.design ?? [])]
+    .filter((frame) => frame.exists)
+    .sort(uiOrder)
+    .map((frame) => {
+      const block = spec.surfaces.find((entry) => entry.id.toUpperCase() === (frame.ui ?? "").toUpperCase()) ?? null;
+      const base = frame.name.replace(/\.[^.]+$/, "");
+      // Two mockups of one block: tell them apart by the file name without its "ui-02-" prefix.
+      const variant = base.replace(/^(?:spec-?\d+[-_])?ui[-_]?\d+[-_]?/i, "").replace(/[-_]+/g, " ").trim() || base;
+      const shared = Boolean(frame.ui) && (linked?.design ?? []).filter((other) => other.ui === frame.ui && other.exists).length > 1;
+      const plain = !shared || block?.title.toLowerCase().includes(variant.toLowerCase());
+      return { frame, title: block ? (plain ? block.title : `${block.title} · ${variant}`) : base, text: block?.text ?? null, serves: servesOf(spec, frame.ui) };
+    });
+}
+
+type ViewerProps = Omit<Parameters<typeof DesignViewer>[0], "openFile">;
+
+function ViewerWithOpen({ workspaceId, openWorkspace, ...props }: ViewerProps & { workspaceId: string; openWorkspace: (workspaceId: string) => void }) {
+  const layout = useWorkspaceLayout(workspaceId);
   return (
-    <View style={{ ...box, gap: 6, padding: 12 }}>
-      <LineIcon name="panels-top-left" size={18} color={c.foregroundMuted} />
-      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, textAlign: "center" }}>{file ? file.message || "Open it in Paseo to see it." : kind === "other" ? "Open it in Paseo to see it." : "Loading…"}</Text>
-    </View>
+    <DesignViewer
+      {...props}
+      openFile={(path) => {
+        try {
+          layout.open({ panelId: "paseo/file", params: { path } });
+          openWorkspace(workspaceId);
+        } catch {
+          // The workspace isn't loaded on this client yet.
+        }
+      }}
+    />
   );
 }
 
-function DesignView({ theme, spec, linked, open, compact }: { theme: PluginTheme; spec: SpecEntry; linked: SpecLinked | null; open: FileOpen; compact: boolean }) {
+/** The design viewer, with "Open file" where this client can open files in Paseo. */
+export function SpecDesignViewer({ open, ...props }: ViewerProps & { open: FileOpen }) {
+  if (open.workspaceId && open.openWorkspace && typeof useWorkspaceLayout === "function") return <ViewerWithOpen {...props} workspaceId={open.workspaceId} openWorkspace={open.openWorkspace} />;
+  return <DesignViewer {...props} openFile={null} />;
+}
+
+/** The Design tab: one card per mockup, then the UI blocks still to draw. A card opens the viewer. */
+function DesignView({ theme, spec, linked, compact, onPreview }: { theme: PluginTheme; spec: SpecEntry; linked: SpecLinked | null; compact: boolean; onPreview: (path: string) => void }) {
   const c = theme.colors;
-  const frames = linked?.design ?? [];
+  const frames = [...(linked?.design ?? [])].sort(uiOrder);
   const drawnIds = new Set(frames.filter((frame) => frame.ui && frame.exists).map((frame) => (frame.ui as string).toUpperCase()));
-  const undrawn = spec.surfaces.filter((surface) => !surface.mockup && !drawnIds.has(surface.id.toUpperCase()));
-  if (frames.length === 0 && spec.surfaces.length === 0) return <Empty theme={theme} icon="panels-top-left">No design linked. Add files to design: in the front matter to see them here.</Empty>;
-  const surface = (id: string | null) => spec.surfaces.find((entry) => entry.id.toUpperCase() === (id ?? "").toUpperCase()) ?? null;
-  const servesOf = (id: string | null) => {
-    const block = surface(id);
-    const text = `${block?.title ?? ""} ${block?.text ?? ""}`;
-    return [...new Set((text.match(/\b(?:US|FR|AC)-\d+\b/g) ?? []).map((entry) => entry.toUpperCase()))].slice(0, 4);
-  };
-  const width = compact ? "100%" : "31.5%";
+  const undrawn = spec.surfaces.filter((surface) => !drawnIds.has(surface.id.toUpperCase()));
+  const items = viewerItems(spec, linked);
+  const [width, setWidth] = useState(0);
+  if (frames.length === 0 && spec.surfaces.length === 0) return <Empty theme={theme} icon="panels-top-left">No design linked. Add files to design: in the front matter, or link a mockup in a UI block, to see it here.</Empty>;
+  const columns = compact || width < 560 ? 1 : width < 980 ? 2 : 3;
+  const gap = 20;
+  const cardWidth = width > 0 ? Math.floor((width - gap * (columns - 1)) / columns) : 0;
+  const caption = (ui: string | null, title: string, right: ReactNode) => (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      {ui ? <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{ui}</Text> : null}
+      <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: FONT.body + 0.5, fontWeight: "650" as never }}>{title}</Text>
+      {right}
+    </View>
+  );
+  const drawnCount = frames.filter((frame) => frame.exists).length;
   return (
-    <View style={{ gap: 14 }}>
+    <View style={{ gap: 16 }} onLayout={(event) => setWidth(Math.floor(event.nativeEvent.layout.width))}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 26, paddingHorizontal: 10, borderRadius: 13, borderWidth: 1, borderColor: c.border }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 28, paddingHorizontal: 10, borderRadius: 14, borderWidth: 1, borderColor: c.border }}>
           <StateMark theme={theme} state={spec.meta.designApproved ? "ok" : "none"} size={13} />
-          <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{spec.meta.designApproved ? `Design approved, ${spec.meta.designApproved}` : "Design not approved"}</Text>
+          <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{spec.meta.designApproved ? `Design approved ${spec.meta.designApproved}` : "Design not approved"}</Text>
         </View>
-        {spec.meta.designSystem ? <FileLink theme={theme} open={open} path={spec.meta.designSystem} /> : null}
+        <View style={{ flex: 1 }} />
+        <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>
+          {drawnCount === 1 ? "1 mockup" : `${drawnCount} mockups`}
+          {undrawn.length > 0 ? ` · ${undrawn.length} to draw` : ""}
+        </Text>
       </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 18 }}>
-        {frames.map((frame) => {
-          const block = surface(frame.ui);
-          return (
-            <View key={frame.path} style={{ width, gap: 8 }}>
-              {frame.exists ? <FramePreview theme={theme} spec={spec} path={frame.path} kind={frame.kind} /> : <View style={{ height: 240, borderRadius: 12, borderWidth: 1.5, borderStyle: "dashed", borderColor: c.statusWarning, alignItems: "center", justifyContent: "center" }}><Text style={{ color: c.statusWarning, fontSize: FONT.meta }}>File missing</Text></View>}
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                {frame.ui ? <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{frame.ui}</Text> : null}
-                <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: FONT.body, fontWeight: "600" }}>{block?.title ?? frame.name}</Text>
-                <FileLink theme={theme} open={open} path={frame.path} label="Open" />
+      {cardWidth > 0 ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap }}>
+          {frames.map((frame) => {
+            const item = items.find((entry) => entry.frame.path === frame.path);
+            return (
+              <View key={frame.path} style={{ width: cardWidth, gap: 9 }}>
+                <DesignTile theme={theme} spec={spec} frame={frame} onOpen={() => onPreview(frame.path)} />
+                {caption(frame.ui, surfaceTitle(spec, frame.ui) ?? item?.title ?? frame.name, <Text numberOfLines={1} style={{ flexShrink: 1, maxWidth: "45%", color: c.foregroundMuted, fontSize: FONT.meta }}>{frame.name}</Text>)}
+                <View style={{ flexDirection: "row", gap: 5, flexWrap: "wrap" }}>{chips(theme, servesOf(spec, frame.ui))}</View>
               </View>
-              <View style={{ flexDirection: "row", gap: 5, flexWrap: "wrap" }}>{chips(theme, servesOf(frame.ui))}</View>
+            );
+          })}
+          {undrawn.map((block) => (
+            <View key={block.id} style={{ width: cardWidth, gap: 9 }}>
+              <View style={{ aspectRatio: 1.6, borderRadius: 12, borderWidth: 1.5, borderStyle: "dashed", borderColor: c.border, alignItems: "center", justifyContent: "center", gap: 6 }}>
+                <LineIcon name="panels-top-left" size={18} color={c.foregroundMuted} />
+                <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>{block.mockup ? "Mockup not linked" : "No mockup yet"}</Text>
+              </View>
+              {caption(
+                block.id,
+                block.title,
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  <LineIcon name="triangle-alert" size={12} color={c.statusWarning} />
+                  <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{block.mockup ? "link it" : "to draw"}</Text>
+                </View>,
+              )}
+              <View style={{ flexDirection: "row", gap: 5, flexWrap: "wrap" }}>{chips(theme, servesOf(spec, block.id))}</View>
             </View>
-          );
-        })}
-        {undrawn.map((block) => (
-          <View key={block.id} style={{ width, gap: 8 }}>
-            <View style={{ height: 240, borderRadius: 12, borderWidth: 1.5, borderStyle: "dashed", borderColor: c.border, alignItems: "center", justifyContent: "center", gap: 6 }}>
-              <LineIcon name="panels-top-left" size={18} color={c.foregroundMuted} />
-              <Text style={{ color: c.foregroundMuted, fontSize: FONT.body }}>No mockup yet</Text>
-            </View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-              <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{block.id}</Text>
-              <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: FONT.body, fontWeight: "600" }}>{block.title}</Text>
-              <StateMark theme={theme} state="none" size={13} />
-            </View>
-            <View style={{ flexDirection: "row", gap: 5, flexWrap: "wrap" }}>{chips(theme, servesOf(block.id))}</View>
-          </View>
-        ))}
-      </View>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -738,7 +764,7 @@ function ChangelogView({ theme, spec, linked }: { theme: PluginTheme; spec: Spec
 }
 
 /** One part's view, scrolled, under the tabs. The tab names it; a quiet line says what it holds. */
-export function PartView({ theme, spec, part, linked, error, open, compact, narrow, pad, onWrote }: { theme: PluginTheme; spec: SpecEntry; part: Exclude<Part, "doc">; linked: SpecLinked | null; error: string | null; open: FileOpen; compact: boolean; narrow: boolean; pad: number; onWrote: () => void }) {
+export function PartView({ theme, spec, part, linked, error, open, compact, narrow, pad, onWrote, onPreview }: { theme: PluginTheme; spec: SpecEntry; part: Exclude<Part, "doc">; linked: SpecLinked | null; error: string | null; open: FileOpen; compact: boolean; narrow: boolean; pad: number; onWrote: () => void; onPreview: (path: string) => void }) {
   const c = theme.colors;
   let body: ReactNode;
   let caption: string | null = null;
@@ -750,7 +776,7 @@ export function PartView({ theme, spec, part, linked, error, open, compact, narr
   } else if (part === "contract") {
     body = <ContractView theme={theme} spec={spec} linked={linked} open={open} compact={compact} />;
   } else if (part === "design") {
-    body = <DesignView theme={theme} spec={spec} linked={linked} open={open} compact={compact} />;
+    body = <DesignView theme={theme} spec={spec} linked={linked} compact={compact} onPreview={onPreview} />;
   } else if (part === "gaps") {
     caption = "Where the code and the spec disagree";
     file = linked?.gapsFile ?? null;

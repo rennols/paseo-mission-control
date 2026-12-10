@@ -36,7 +36,7 @@ import { MarkdownBlock, ProjectDot, SpecGlyph, projectColor, StageGlyph, StoryTe
 import { currentSection, outline, type OutlineItem } from "./spec-outline";
 import { SpecQuestions } from "./spec-questions";
 import { SpecReviewPage } from "./spec-review";
-import { PartView, SpecFiles, useLinked } from "./spec-linked";
+import { PartView, SpecDesignViewer, SpecFiles, useLinked, viewerItems } from "./spec-linked";
 import { nextStep, partTabs, settleGroups, settleItems, type Jump, type NextStep, type Part } from "./spec-linked-model";
 import { DecideMark, PartTabs, SettleButton, SettleList, StageLine } from "./spec-header";
 
@@ -266,7 +266,12 @@ export function SpecPage({
   }, [spec.key]);
   // The part tabs under the title: the whole spec, or one of its six parts.
   const [part, setPart] = useState<Part>("doc");
-  useEffect(() => setPart("doc"), [spec.key]);
+  // The design viewer, open on one mockup (its path), over the whole page.
+  const [preview, setPreview] = useState<string | null>(null);
+  useEffect(() => {
+    setPart("doc");
+    setPreview(null);
+  }, [spec.key]);
   const { linked, error: linkedError, reload: reloadLinked } = useLinked(spec);
 
 
@@ -551,6 +556,7 @@ export function SpecPage({
         narrow={narrow}
         pad={pad}
         onWrote={reloadLinked}
+        onPreview={setPreview}
       />
     );
   } else {
@@ -772,6 +778,25 @@ export function SpecPage({
           </View>
         </>
       ) : null}
+      {preview !== null && part === "design" && mode === "read" ? viewer() : null}
     </View>
   );
+
+  function viewer() {
+    const items = viewerItems(spec, linked);
+    const at = items.findIndex((entry) => entry.frame.path === preview);
+    if (at < 0) return null;
+    return (
+      <SpecDesignViewer
+        theme={theme}
+        spec={spec}
+        items={items}
+        index={at}
+        onIndex={(index) => setPreview(items[index]?.frame.path ?? null)}
+        onClose={() => setPreview(null)}
+        compact={compact}
+        open={{ workspaceId: linked?.workspaceId ?? null, openWorkspace }}
+      />
+    );
+  }
 }

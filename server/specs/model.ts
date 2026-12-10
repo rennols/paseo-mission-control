@@ -288,6 +288,25 @@ export function isServesLine(line: string): boolean {
   return /^serves\b/i.test(plain) || /\bserves\s*[:：]\s*US-?\d/i.test(plain);
 }
 
+const DESIGN_EXT = "png|jpe?g|gif|webp|svg|html?";
+
+/**
+ * Image and HTML paths a UI block names: link and image targets, code spans and bare paths.
+ * URLs are left out (the plugin reads no network). At most 8, in the order written.
+ */
+export function designRefs(text: string): string[] {
+  const out: string[] = [];
+  const add = (raw: string) => {
+    const ref = raw.trim().replace(/^<|>$/g, "").split(/[?#]/)[0] ?? "";
+    if (!ref || /^[a-z][a-z0-9+.-]*:/i.test(ref) || !new RegExp(`\\.(?:${DESIGN_EXT})$`, "i").test(ref)) return;
+    if (!out.includes(ref)) out.push(ref);
+  };
+  for (const match of text.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) add(match[1] ?? "");
+  for (const match of text.matchAll(/`([^`\n]+)`/g)) add(match[1] ?? "");
+  for (const match of text.matchAll(new RegExp(`(?:^|[\\s("'])((?:\\.{1,2}/|/)?[\\w@.-]+(?:/[\\w@.-]+)*\\.(?:${DESIGN_EXT}))(?=$|[\\s)"',.;:])`, "gim"))) add(match[1] ?? "");
+  return out.slice(0, 8);
+}
+
 /** "### FR-01: Rule name" → id and name. */
 function idHeading(heading: string, prefix: string): { id: string; title: string } | null {
   const match = new RegExp(`^(${prefix}-?\\d+)\\s*[:.—–-]?\\s*(.*)$`, "i").exec(clean(heading));
@@ -426,7 +445,7 @@ function readTemplate(all: readonly Section[]): TemplateParts {
       const head = idHeading(sub.heading, "UI");
       if (!head) continue;
       const text = paragraphs(sub.lines, 900);
-      parts.surfaces.push({ id: head.id, title: head.title, text, mockup: !/no mockup yet/i.test(sub.lines.join(" ")) });
+      parts.surfaces.push({ id: head.id, title: head.title, text, mockup: !/no mockup yet/i.test(sub.lines.join(" ")), files: designRefs(sub.lines.join("\n")) });
     }
   }
   for (const section of all) {

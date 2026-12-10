@@ -3,6 +3,7 @@ import { changedIds } from "../server/specs/linked";
 import {
   addChange,
   designFor,
+  designSources,
   forSpec,
   formatChange,
   linkOps,
@@ -156,10 +157,33 @@ describe("design", () => {
     expect(designFor("docs/design/manage.png", surfaces)).toBe("UI-02");
     expect(designFor("docs/design/other.png", surfaces)).toBeNull();
   });
+
+  it("finds mockup paths written in a UI block, and leaves URLs out", () => {
+    const text = [
+      "Setup form. Mockup: [setup](../design/ui-01-setup.html \"setup\").",
+      "Phone: ![phone](./shots/ui-01-phone.png) and `docs/design/flow.svg`.",
+      "Also docs/design/raw.jpeg, not https://example.com/a.png or notes.md.",
+    ].join("\n");
+    expect(designRefs(text)).toEqual(["../design/ui-01-setup.html", "./shots/ui-01-phone.png", "docs/design/flow.svg", "docs/design/raw.jpeg"]);
+  });
+
+  it("lists where to look for each design file, front matter first", () => {
+    const sources = designSources({
+      path: "docs/specs/SPEC-2001.md",
+      meta: { design: ["docs/design/ui-02.png"] } as SpecEntry["meta"],
+      surfaces: [{ id: "UI-01", title: "Setup", text: null, mockup: true, files: ["../design/ui-01.html", "docs/design/ui-02.png", "/design/root.svg", "../../../../etc/passwd.png"] }],
+    });
+    expect(sources.map((source) => [source.ui, source.tries])).toEqual([
+      ["UI-02", ["docs/design/ui-02.png"]],
+      ["UI-01", ["docs/design/ui-01.html"]],
+      ["UI-01", ["design/root.svg"]],
+    ]);
+  });
 });
 
 import { nextStep, partTabs, settleGroups, settleItems, traceRows } from "../client/spec-linked-model";
 import type { SpecEntry, SpecLinked } from "../shared/specs";
+import { designRefs } from "../server/specs/model";
 
 describe("the part tabs and the to-settle ribbon", () => {
   const spec = {
