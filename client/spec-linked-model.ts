@@ -214,3 +214,94 @@ export function nextStep(spec: SettleSpec, linked: SpecLinked | null, proposal: 
   if (spec.status === "review") return { label: "Approve", icon: "check", to: { mode: "review" } };
   return null;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Contract tab
+// ---------------------------------------------------------------------------------------------
+
+/** "/api/auth/setup" → "/api/auth", "/api/session" → "/api/session": the first two segments. "/labels" → "". */
+export function callGroup(path: string): string {
+  const segments = path.split("/").filter(Boolean);
+  return segments.length < 2 ? "" : `/${segments.slice(0, 2).join("/")}`;
+}
+
+/** Calls in contract order, gathered under their path group when that helps (more than 5 calls, 2+ groups). */
+export function callGroups(ops: readonly ContractOp[]): { group: string; ops: ContractOp[] }[] {
+  const groups: { group: string; ops: ContractOp[] }[] = [];
+  for (const op of ops) {
+    const key = callGroup(op.path);
+    const found = groups.find((entry) => entry.group === key);
+    if (found) found.ops.push(op);
+    else groups.push({ group: key, ops: [op] });
+  }
+  return ops.length > 5 && groups.length > 1 ? groups : [{ group: "", ops: [...ops] }];
+}
+
+/** Each FR of the spec with how many calls name it; FRs no call names count 0. */
+export function ruleCounts(spec: Pick<SpecEntry, "requirements">, ops: readonly ContractOp[]): { id: string; calls: number }[] {
+  return spec.requirements.map((fr) => ({ id: fr.id, calls: ops.filter((op) => op.uses.includes(fr.id.toUpperCase())).length }));
+}
+
+/** The stories a call serves: the US ids it names, plus those its FRs serve. */
+export function callStories(spec: Pick<SpecEntry, "requirements">, uses: readonly string[]): string[] {
+  const out = new Set(uses.filter((id) => id.startsWith("US-")));
+  for (const fr of spec.requirements) if (uses.includes(fr.id.toUpperCase())) for (const us of fr.serves) out.add(us.toUpperCase());
+  return [...out].sort((a, b) => Number(a.split("-")[1]) - Number(b.split("-")[1]));
+}
+
+export interface OutlineRow {
+  title: string;
+  line: number;
+  sub: boolean;
+  tag: "new" | "changed" | null;
+  /** Calls defined under a top section, when any. */
+  calls: number;
+}
+
+/**
+ * The contract's outline for the side rail: its top sections (the file's own title left out), and
+ * under them only the entries worth a row: tables and types (one code-like name) or anything
+ * marked new or changed.
+ */
+export function contractOutline(sections: readonly { title: string; line: number; depth: number; tag: "new" | "changed" | null }[], ops: readonly ContractOp[]): OutlineRow[] {
+  const deeper = sections.filter((section) => section.depth > 1);
+  const list = deeper.length > 0 ? deeper : [...sections];
+  if (list.length === 0) return [];
+  const top = Math.min(...list.map((section) => section.depth));
+  const tops = list.filter((section) => section.depth === top);
+  const out: OutlineRow[] = [];
+  for (const section of list) {
+    if (section.depth === top) {
+      const next = tops.find((entry) => entry.line > section.line)?.line ?? Number.POSITIVE_INFINITY;
+      out.push({ title: section.title, line: section.line, sub: false, tag: section.tag, calls: ops.filter((op) => op.line > section.line && op.line < next).length });
+    } else if (section.depth === top + 1 && (section.tag !== null || /^[a-z_][\w.]*$/.test(section.title))) {
+      out.push({ title: section.title, line: section.line, sub: true, tag: section.tag, calls: 0 });
+    }
+  }
+  return out;
+}
+
+/** "/api/admin/users/:userId" → parts with the path parameters marked. */
+export function pathParts(path: string): { text: string; param: boolean }[] {
+  return path.split(/(:[A-Za-z_]\w*|\{[^}]+\})/).filter((text) => text !== "").map((text) => ({ text, param: /^(:|\{)/.test(text) }));
+}
+
+/** A Request line split into its leading `{…}` shape, shown as code, and the words after it. */
+export function requestParts(text: string): { shape: string | null; rest: string } {
+  if (!text.startsWith("{")) return { shape: null, rest: text };
+  let depth = 0;
+  for (let at = 0; at < text.length; at++) {
+    const ch = text[at];
+    if (ch === "{") depth++;
+    else if (ch === "}" && --depth === 0) {
+      const rest = text.slice(at + 1).replace(/^[\s,;.]+/, "");
+      return { shape: text.slice(0, at + 1), rest: rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : "" };
+    }
+  }
+  return { shape: null, rest: text };
+}
+
+/** "tell UI-01 …" → "Tell UI-01 …". */
+export function sentence(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}

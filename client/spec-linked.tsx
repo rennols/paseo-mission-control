@@ -16,6 +16,7 @@ import {
   specAsk,
   specGapDecide,
   specLinked,
+  type ContractOp,
   type DesignFrame,
   type GapDecision,
   type SpecEntry,
@@ -23,12 +24,13 @@ import {
   type SpecLinked,
 } from "../shared/specs";
 import { FONT, LineIcon, MONO, tint } from "./parts";
-import { orphanAccept, traceRows, contractChanged, type Part, type PartState, type TraceRow } from "./spec-linked-model";
+import { callGroups, callStories, contractChanged, contractOutline, orphanAccept, pathParts, requestParts, ruleCounts, sentence, traceRows, type OutlineRow, type Part, type PartState, type TraceRow } from "./spec-linked-model";
 import { IdChip, StoryText, TextButton, useAction } from "./spec-parts";
 import { DecideMark } from "./spec-header";
 import { DesignTile, DesignViewer, kindWord, type ViewerItem } from "./design-viewer";
 
 type IconName = Parameters<typeof LineIcon>[0]["name"];
+type Hover = { pressed: boolean; hovered?: boolean };
 
 
 /** The open spec's links, read on open, when the file changes and after each write. */
@@ -439,29 +441,337 @@ function AcceptanceView({ theme, spec, linked, compact }: { theme: PluginTheme; 
 // Contract
 // ---------------------------------------------------------------------------------------------
 
+const VIOLET = "#8b5cf6";
+
+function methodColor(theme: PluginTheme, method: string): string {
+  const c = theme.colors;
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return c.accent;
+  if (method === "POST") return c.statusSuccess;
+  if (method === "DELETE") return c.statusDanger;
+  return VIOLET;
+}
+
+/** The method as a tinted pill: the word itself says it, the hue only helps scanning. */
+function MethodPill({ theme, method, small = false }: { theme: PluginTheme; method: string; small?: boolean }) {
+  const color = methodColor(theme, method);
+  return (
+    <View style={{ width: small ? 46 : 56, height: small ? 20 : 22, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: tint(color, 0.14) }}>
+      <Text style={{ color, fontSize: small ? 10 : 11, fontWeight: "700", letterSpacing: 0.3 }}>{method}</Text>
+    </View>
+  );
+}
+
+function ChangeTag({ theme, change }: { theme: PluginTheme; change: "new" | "changed" }) {
+  const c = theme.colors;
+  const color = change === "new" ? c.statusSuccess : c.foregroundMuted;
+  return (
+    <View style={{ height: 18, paddingHorizontal: 6, borderRadius: 5, borderWidth: 1, borderColor: change === "new" ? tint(c.statusSuccess, 0.6) : c.border, justifyContent: "center" }}>
+      <Text style={{ color, fontSize: 10.5, fontWeight: "700" }}>{change}</Text>
+    </View>
+  );
+}
+
+/** The path, its group muted and its parameters marked. */
+function CallPath({ theme, path, group, compact }: { theme: PluginTheme; path: string; group: string; compact: boolean }) {
+  const c = theme.colors;
+  const rest = group && path.startsWith(group) && path.length > group.length ? path.slice(group.length) : path;
+  return (
+    <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: MONO, fontSize: compact ? 12.5 : 13.5, fontWeight: "600", color: c.foreground }}>
+      {rest !== path ? <Text style={{ color: c.foregroundMuted, fontWeight: "500" }}>{group}</Text> : null}
+      {pathParts(rest).map((part, at) => (
+        <Text key={at} style={part.param ? { color: VIOLET } : undefined}>
+          {part.text}
+        </Text>
+      ))}
+    </Text>
+  );
+}
+
+/** FR chips first (strong), then AC and UI. */
+function TraceChips({ theme, uses }: { theme: PluginTheme; uses: readonly string[] }) {
+  if (uses.length === 0) return <IdChip theme={theme} id="no trace" tone="warn" />;
+  const order = (id: string) => ["FR", "US", "AC", "UI"].indexOf(id.split("-")[0] ?? "");
+  return (
+    <>
+      {[...uses].sort((a, b) => order(a) - order(b)).map((id) => (
+        <IdChip key={id} theme={theme} id={id} tone={id.startsWith("FR-") ? "strong" : "plain"} />
+      ))}
+    </>
+  );
+}
+
+/**
+ * Something that opens `path` at `line` in Paseo when pressed, where the client can; otherwise it
+ * just shows its children.
+ */
+function FileTouch({ open, path, line, label, children, style }: { open: FileOpen; path: string; line?: number | null; label: string; children: (hovered: boolean) => ReactNode; style?: object }) {
+  if (open.workspaceId && open.openWorkspace && typeof useWorkspaceLayout === "function") {
+    return <FileTouchLive workspaceId={open.workspaceId} openWorkspace={open.openWorkspace} path={path} line={line} label={label} style={style}>{children}</FileTouchLive>;
+  }
+  return <View style={style}>{children(false)}</View>;
+}
+
+function FileTouchLive({ workspaceId, openWorkspace, path, line, label, children, style }: { workspaceId: string; openWorkspace: (workspaceId: string) => void; path: string; line?: number | null; label: string; children: (hovered: boolean) => ReactNode; style?: object }) {
+  const layout = useWorkspaceLayout(workspaceId);
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={label}
+      style={style}
+      onPress={() => {
+        try {
+          layout.open({ panelId: "paseo/file", params: line ? { path, lineStart: line } : { path } });
+          openWorkspace(workspaceId);
+        } catch {
+          // The workspace isn't loaded on this client yet.
+        }
+      }}
+    >
+      {({ hovered }: { pressed: boolean; hovered?: boolean }) => children(Boolean(hovered))}
+    </Pressable>
+  );
+}
+
+function statusColor(theme: PluginTheme, status: number): string {
+  const c = theme.colors;
+  if (status >= 500) return c.statusDanger;
+  if (status >= 400) return c.statusWarning;
+  if (status >= 200 && status < 300) return c.statusSuccess;
+  return c.foregroundMuted;
+}
+
+/** The details under an opened call: auth, request, response, errors and the stories it serves. */
+function CallDetail({ theme, spec, op, path, open, compact }: { theme: PluginTheme; spec: SpecEntry; op: ContractOp; path: string; open: FileOpen; compact: boolean }) {
+  const c = theme.colors;
+  const stories = callStories(spec, op.uses);
+  const frs = op.uses.filter((id) => id.startsWith("FR-"));
+  const row = (label: string, body: ReactNode) => (
+    <View style={{ flexDirection: compact ? "column" : "row", gap: compact ? 4 : 14 }}>
+      <Text style={{ width: compact ? undefined : 96, color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600", paddingTop: 2 }}>{label}</Text>
+      <View style={{ flex: compact ? undefined : 1, minWidth: 0 }}>{body}</View>
+    </View>
+  );
+  const prose = (text: string) => <Text style={{ color: c.foregroundMuted, fontSize: FONT.body, lineHeight: 20 }}>{text}</Text>;
+  const detail = op.detail;
+  const request = detail?.request ? requestParts(detail.request) : null;
+  return (
+    <View style={{ gap: 10, marginTop: 10, paddingTop: 12, borderTopWidth: 1, borderTopColor: c.border, marginLeft: compact ? 0 : 70 }}>
+      {detail?.auth ? row("Auth", prose(sentence(detail.auth))) : null}
+      {request
+        ? row(
+            "Request",
+            <View style={{ gap: 6 }}>
+              {request.shape ? <Text style={{ alignSelf: "flex-start", maxWidth: "100%", color: c.foreground, fontFamily: MONO, fontSize: 12, lineHeight: 19, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 6, backgroundColor: c.surface2 }}>{request.shape}</Text> : null}
+              {request.rest ? prose(request.rest) : null}
+            </View>,
+          )
+        : null}
+      {detail?.response ? row("Response", prose(detail.response)) : null}
+      {detail && detail.errors.length > 0
+        ? row(
+            "Errors",
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              {detail.errors.map((error) => (
+                <View key={error.status} style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 24, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: c.border }}>
+                  <Text style={{ color: statusColor(theme, error.status), fontFamily: MONO, fontSize: 12, fontWeight: "700" }}>{error.status}</Text>
+                  {error.label ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{error.label}</Text> : null}
+                </View>
+              ))}
+            </View>,
+          )
+        : null}
+      {stories.length > 0
+        ? row(
+            "Stories",
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
+              {stories.map((id) => (
+                <IdChip key={id} theme={theme} id={id} />
+              ))}
+              {frs.length > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}> through {frs.join(", ")}</Text> : null}
+            </View>,
+          )
+        : null}
+      {row(
+        "",
+        <FileTouch open={open} path={path} line={op.line} label={`Open ${path} at line ${op.line} in Paseo`} style={{ alignSelf: "flex-start" }}>
+          {(hovered) => (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 26, paddingHorizontal: 6, marginLeft: -6, borderRadius: 6, backgroundColor: hovered ? tint(c.foreground, 0.06) : "transparent" }}>
+              <LineIcon name="external-link" size={13} color={c.foregroundMuted} />
+              <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>Open at line {op.line}</Text>
+            </View>
+          )}
+        </FileTouch>,
+      )}
+    </View>
+  );
+}
+
+function CallRow({ theme, spec, op, group, path, open, compact, expanded, onToggle }: { theme: PluginTheme; spec: SpecEntry; op: ContractOp; group: string; path: string; open: FileOpen; compact: boolean; expanded: boolean; onToggle: () => void }) {
+  const c = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded }}
+      accessibilityLabel={`${op.method} ${op.path}${op.summary ? `, ${op.summary}` : ""}`}
+      onPress={onToggle}
+      style={({ hovered }: Hover) => ({
+        paddingVertical: compact ? 12 : 11,
+        paddingHorizontal: compact ? 2 : 12,
+        borderRadius: compact ? 0 : 10,
+        borderWidth: compact ? 0 : 1,
+        borderBottomWidth: compact ? 1 : 1,
+        borderColor: compact ? "transparent" : expanded || hovered ? c.border : "transparent",
+        borderBottomColor: compact ? c.border : expanded || hovered ? c.border : "transparent",
+        backgroundColor: compact ? "transparent" : expanded || hovered ? tint(c.foreground, 0.025) : "transparent",
+      })}
+    >
+      {compact ? (
+        <View style={{ gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <MethodPill theme={theme} method={op.method} small />
+            <CallPath theme={theme} path={op.path} group="" compact />
+            {op.change ? <ChangeTag theme={theme} change={op.change} /> : null}
+          </View>
+          {op.summary ? <Text style={{ color: c.foregroundMuted, fontSize: 12.5, lineHeight: 18 }}>{sentence(op.summary)}</Text> : null}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+            <TraceChips theme={theme} uses={op.uses} />
+          </View>
+        </View>
+      ) : (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
+          <MethodPill theme={theme} method={op.method} />
+          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <CallPath theme={theme} path={op.path} group={group} compact={false} />
+              {op.change ? <ChangeTag theme={theme} change={op.change} /> : null}
+            </View>
+            {op.summary ? (
+              <Text numberOfLines={expanded ? undefined : 1} style={{ color: c.foregroundMuted, fontSize: FONT.body }}>
+                {sentence(op.summary)}
+              </Text>
+            ) : null}
+          </View>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 5, maxWidth: 320 }}>
+            <TraceChips theme={theme} uses={op.uses} />
+          </View>
+          <LineIcon name={expanded ? "chevron-down" : "chevron-right"} size={15} color={c.foregroundMuted} />
+        </View>
+      )}
+      {expanded ? <CallDetail theme={theme} spec={spec} op={op} path={path} open={open} compact={compact} /> : null}
+    </Pressable>
+  );
+}
+
+/** FR filter: each rule with its call count; a rule no call names is dashed. */
+function RuleFilter({ theme, rules, value, onChange }: { theme: PluginTheme; rules: { id: string; calls: number }[]; value: string | null; onChange: (id: string | null) => void }) {
+  const c = theme.colors;
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600", marginRight: 2 }}>Rules</Text>
+      {rules.map((rule) => {
+        const on = value === rule.id;
+        return (
+          <Pressable
+            key={rule.id}
+            accessibilityRole="button"
+            accessibilityState={{ selected: on, disabled: rule.calls === 0 }}
+            accessibilityLabel={`${rule.id}, ${rule.calls === 1 ? "1 call" : `${rule.calls} calls`}${on ? ", showing only these" : ""}`}
+            disabled={rule.calls === 0}
+            onPress={() => onChange(on ? null : rule.id)}
+            style={({ hovered }: Hover) => ({ flexDirection: "row", alignItems: "center", gap: 6, height: 26, paddingHorizontal: 9, borderRadius: 13, borderWidth: 1, borderStyle: rule.calls === 0 ? "dashed" : "solid", borderColor: on ? c.foreground : c.border, backgroundColor: on || hovered ? tint(c.foreground, 0.06) : "transparent" })}
+          >
+            <Text style={{ color: rule.calls === 0 ? c.foregroundMuted : c.foreground, fontFamily: MONO, fontSize: 11.5, fontWeight: "600" }}>{rule.id}</Text>
+            {rule.calls > 0 ? (
+              <View style={{ minWidth: 17, height: 17, paddingHorizontal: 4, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: c.surface2 }}>
+                <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{rule.calls}</Text>
+              </View>
+            ) : null}
+          </Pressable>
+        );
+      })}
+      {value ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="Show every call" onPress={() => onChange(null)} style={{ height: 26, paddingHorizontal: 6, justifyContent: "center" }}>
+          <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>Show all</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+/** "In the file": the contract's outline, plain rows that open the file at that heading. */
+function ContractOutline({ theme, rows, path, open }: { theme: PluginTheme; rows: OutlineRow[]; path: string; open: FileOpen }) {
+  const c = theme.colors;
+  return (
+    <View>
+      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600", marginBottom: 8 }}>In the file</Text>
+      {rows.map((row) => (
+        <FileTouch key={`${row.line}`} open={open} path={path} line={row.line} label={`Open ${row.title} in Paseo`}>
+          {(hovered) => (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 30, paddingLeft: row.sub ? 24 : 10, paddingRight: 8, borderLeftWidth: 2, borderLeftColor: c.border, backgroundColor: hovered ? tint(c.foreground, 0.05) : "transparent" }}>
+              <Text numberOfLines={1} style={{ flex: 1, color: row.sub ? c.foregroundMuted : c.foreground, fontFamily: row.sub ? MONO : undefined, fontSize: row.sub ? 12 : 13 }}>
+                {row.title}
+              </Text>
+              {row.tag ? <ChangeTag theme={theme} change={row.tag} /> : null}
+              {row.calls > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{row.calls === 1 ? "1 call" : `${row.calls} calls`}</Text> : null}
+            </View>
+          )}
+        </FileTouch>
+      ))}
+    </View>
+  );
+}
+
 function ContractView({ theme, spec, linked, open, compact }: { theme: PluginTheme; spec: SpecEntry; linked: SpecLinked | null; open: FileOpen; compact: boolean }) {
   const c = theme.colors;
   const ask = useRpc(specAsk);
   const { busy, run } = useAction();
+  const [rule, setRule] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [outlineOpen, setOutlineOpen] = useState(false);
   const contract = linked?.contract ?? null;
   if (!spec.meta.contract) return <Empty theme={theme} icon="code-xml">No contract linked. Add contract: path/to/file to the spec's front matter to see its calls here.</Empty>;
   if (!linked) return <Empty theme={theme} icon="code-xml">Reading {spec.meta.contract}…</Empty>;
   if (!contract?.exists) return <Empty theme={theme} icon="code-xml">{contract?.error ?? `${spec.meta.contract} is not in the project.`}</Empty>;
   const changed = contractChanged(linked);
+  const rules = ruleCounts(spec, contract.ops);
+  const showRules = rules.some((entry) => entry.calls > 0);
+  const shown = rule ? contract.ops.filter((op) => op.uses.includes(rule)) : contract.ops;
+  const groups = callGroups(shown);
+  const outline = contractOutline(contract.sections, contract.ops);
+  const keyOf = (op: ContractOp) => `${op.method} ${op.path} ${op.line}`;
+  const approved = (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+      <LineIcon name={contract.approvedOn ? "check" : "circle"} size={13} color={c.foregroundMuted} />
+      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{contract.approvedOn ? `approved ${contract.approvedOn}` : "spec not approved yet"}</Text>
+    </View>
+  );
+  const rail = outline.length > 0 ? <ContractOutline theme={theme} rows={outline} path={contract.path} open={open} /> : null;
   return (
-    <View style={{ flexDirection: compact ? "column" : "row", gap: 28, alignItems: "flex-start" }}>
-      <View style={{ flex: compact ? undefined : 1, alignSelf: "stretch", gap: 10 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0, flexWrap: "wrap" }}>
-          <LineIcon name="code-xml" size={15} color={c.foreground} />
-          <FileLink theme={theme} open={open} path={contract.path} />
-          <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{contract.approvedOn ? `approved ${contract.approvedOn}` : "spec not approved yet"}</Text>
+    <View style={{ flexDirection: compact ? "column" : "row", gap: compact ? 12 : 44, alignItems: "flex-start" }}>
+      <View style={{ flex: compact ? undefined : 1, alignSelf: "stretch", minWidth: 0, gap: 10 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 36 }}>
+          <LineIcon name="code-xml" size={15} color={c.foregroundMuted} />
+          <Text selectable numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontFamily: MONO, fontSize: 12.5 }}>
+            {compact ? contract.path.split("/").pop() : contract.path}
+          </Text>
+          {compact ? null : approved}
+          <View style={{ flex: 1 }} />
+          <FileTouch open={open} path={contract.path} label={`Open ${contract.path} in Paseo`}>
+            {(hovered) => (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 30, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: c.border, backgroundColor: hovered ? tint(c.foreground, 0.05) : "transparent" }}>
+                <LineIcon name="external-link" size={13} color={c.foregroundMuted} />
+                <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>Open</Text>
+              </View>
+            )}
+          </FileTouch>
         </View>
+        {compact ? approved : null}
         {changed ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, padding: 12, borderRadius: 10, backgroundColor: tint(c.statusWarning, 0.1), flexWrap: "wrap" }}>
             <LineIcon name="triangle-alert" size={15} color={c.statusWarning} />
             <Text style={{ color: c.foreground, fontSize: FONT.body, fontWeight: "700" }}>Changed after approval</Text>
-            <Text style={{ flex: 1, minWidth: 160, color: c.foregroundMuted, fontSize: FONT.body }}>
-              {[contract.commits.length > 0 ? `${contract.commits.length === 1 ? "1 commit" : `${contract.commits.length} commits`}, last ${contract.commits[0]?.date}: ${contract.commits[0]?.subject}` : null, contract.uncommitted ? "uncommitted edits" : null].filter(Boolean).join(" · ")}
+            <Text numberOfLines={compact ? 2 : 1} style={{ flex: 1, minWidth: 160, color: c.foregroundMuted, fontSize: FONT.body }}>
+              {[contract.commits.length > 0 ? `${contract.commits.length === 1 ? "1 commit" : `${contract.commits.length} commits`} · last ${contract.commits[0]?.date} · ${contract.commits[0]?.subject}` : null, contract.uncommitted ? "uncommitted edits" : null].filter(Boolean).join(" · ")}
             </Text>
             <TextButton
               theme={theme}
@@ -475,31 +785,36 @@ function ContractView({ theme, spec, linked, open, compact }: { theme: PluginThe
             />
           </View>
         ) : null}
+        {showRules ? <RuleFilter theme={theme} rules={rules} value={rule} onChange={setRule} /> : null}
         {contract.ops.length === 0 ? (
-          <Empty theme={theme} icon="code-xml">No calls found. Mission Control reads OpenAPI paths, or lines like POST /labels in a Markdown contract.</Empty>
+          <Empty theme={theme} icon="code-xml">No calls found. Mission Control reads OpenAPI paths, headings like ### POST /labels, or lines that name POST /labels.</Empty>
         ) : (
-          contract.ops.map((op) => (
-            <View key={`${op.method} ${op.path} ${op.line}`} style={{ flexDirection: compact ? "column" : "row", alignItems: compact ? "flex-start" : "center", gap: compact ? 6 : 14, paddingVertical: 11, borderTopWidth: 1, borderTopColor: c.border }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flex: compact ? undefined : 1, minWidth: 0 }}>
-                <Method theme={theme} method={op.method} dashed={op.uses.length === 0} />
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <FileLink theme={theme} open={open} path={contract.path} line={op.line} label={op.path} />
-                  {op.summary ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{op.summary}</Text> : null}
-                </View>
+          <View>
+            {groups.map((entry) => (
+              <View key={entry.group || "all"}>
+                {entry.group ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingTop: 12, paddingBottom: 4 }}>
+                    <Text style={{ color: c.foregroundMuted, fontFamily: MONO, fontSize: 12 }}>{entry.group}</Text>
+                    <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>· {entry.ops.length}</Text>
+                  </View>
+                ) : null}
+                {entry.ops.map((op) => (
+                  <CallRow key={keyOf(op)} theme={theme} spec={spec} op={op} group={entry.group} path={contract.path} open={open} compact={compact} expanded={expanded === keyOf(op)} onToggle={() => setExpanded((now) => (now === keyOf(op) ? null : keyOf(op)))} />
+                ))}
               </View>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5, width: compact ? undefined : 230 }}>{op.uses.length > 0 ? chips(theme, op.uses) : <IdChip theme={theme} id="no story" tone="warn" />}</View>
-            </View>
-          ))
+            ))}
+          </View>
         )}
       </View>
-      {contract.sections.length > 0 ? (
-        <View style={{ width: compact ? undefined : 260, gap: 4 }}>
-          <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600", marginBottom: 4 }}>In the file</Text>
-          {contract.sections.map((section) => (
-            <View key={`${section.title}${section.line}`} style={{ minHeight: 24, justifyContent: "center" }}>
-              <FileLink theme={theme} open={open} path={contract.path} line={section.line} label={section.title} />
-            </View>
-          ))}
+      {rail && !compact ? <View style={{ width: 270 }}>{rail}</View> : null}
+      {rail && compact ? (
+        <View style={{ alignSelf: "stretch" }}>
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded: outlineOpen }} onPress={() => setOutlineOpen((now) => !now)} style={{ flexDirection: "row", alignItems: "center", gap: 8, height: 36, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: c.border, alignSelf: "flex-start" }}>
+            <LineIcon name="list" size={14} color={c.foregroundMuted} />
+            <Text style={{ color: c.foreground, fontSize: FONT.body, fontWeight: "600" }}>In the file</Text>
+            <LineIcon name={outlineOpen ? "chevron-down" : "chevron-right"} size={14} color={c.foregroundMuted} />
+          </Pressable>
+          {outlineOpen ? <View style={{ marginTop: 10 }}>{rail}</View> : null}
         </View>
       ) : null}
     </View>

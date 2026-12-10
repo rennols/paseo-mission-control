@@ -131,7 +131,7 @@ components:
     const parsed = parseContract(yaml, "labels.openapi.yaml");
     expect(parsed.ops.map((op) => `${op.method} ${op.path}`)).toEqual(["POST /labels", "PATCH /labels/{id}", "DELETE /labels/{id}"]);
     expect(parsed.ops[0]).toMatchObject({ summary: "Create a label", uses: ["US-01"], line: 4 });
-    expect(parsed.sections).toEqual([{ title: "Label", line: 14 }]);
+    expect(parsed.sections).toEqual([{ title: "Label", line: 14, depth: 2, tag: null }]);
   });
 
   it("reads a call from its heading block, not from the first place it is mentioned", () => {
@@ -154,10 +154,47 @@ components:
     ].join("\n");
     const parsed = parseContract(text, "c.md");
     expect(parsed.ops).toEqual([
-      { method: "GET", path: "/api/auth/setup", summary: "tell UI-01 whether setup is complete, before and after setup", line: 5, uses: ["FR-01", "UI-01"], change: null },
-      { method: "GET", path: "/api/session", summary: "UI-06 is shown only to the administrator", line: 11, uses: ["FR-08", "AC-11", "UI-06"], change: "changed" },
+      { method: "GET", path: "/api/auth/setup", summary: "tell UI-01 whether setup is complete, before and after setup", line: 5, uses: ["FR-01", "UI-01"], change: null, detail: { auth: null, request: null, response: null, errors: [{ status: 500, label: "" }] } },
+      { method: "GET", path: "/api/session", summary: "UI-06 is shown only to the administrator", line: 11, uses: ["FR-08", "AC-11", "UI-06"], change: "changed", detail: null },
     ]);
     expect(parsed.sections.map((section) => section.title)).toEqual(["Contract: SPEC-1001 Sign-in", "Migrations", "API", "Error codes"]);
+  });
+
+  it("reads a call's auth, request, response and error codes, and tidies section names", () => {
+    const text = [
+      "## Data model",
+      "### `users` (existing `schema.User`, changed)",
+      "### `setup_token` (new, `schema.SetupToken`) (FR-01)",
+      "### `installation` (existing, DDL unchanged)",
+      "## API",
+      "### POST /api/auth/setup",
+      "- **Purpose:** complete initial setup (FR-01).",
+      "- **Auth:** public; same-origin check.",
+      "- **Request:** `{\"setup_token\": string}`, all",
+      "  required.",
+      "- **Response:** 204.",
+      "- **Errors:** 400 `INVALID_INPUT` — missing field. 409 `CONFLICT`",
+      "  `{\"reason\": \"setup_complete\"}`. 429 `RATE_LIMITED` with `Retry-After`. 500.",
+    ].join("\n");
+    const parsed = parseContract(text, "c.md");
+    expect(parsed.ops[0]?.detail).toEqual({
+      auth: "public; same-origin check.",
+      request: '{"setup_token": string}, all required.',
+      response: "204.",
+      errors: [
+        { status: 400, label: "invalid input" },
+        { status: 409, label: "conflict" },
+        { status: 429, label: "rate limited" },
+        { status: 500, label: "" },
+      ],
+    });
+    expect(parsed.sections.map(({ title, depth, tag }) => [title, depth, tag])).toEqual([
+      ["Data model", 2, null],
+      ["users", 3, "changed"],
+      ["setup_token", 3, "new"],
+      ["installation", 3, null],
+      ["API", 2, null],
+    ]);
   });
 
   it("reads Markdown contracts and links calls to the spec", () => {
@@ -255,7 +292,7 @@ describe("design", () => {
   });
 });
 
-import { nextStep, partTabs, settleGroups, settleItems, traceRows } from "../client/spec-linked-model";
+import { callGroup, callGroups, callStories, contractOutline, nextStep, partTabs, pathParts, requestParts, ruleCounts, settleGroups, settleItems, traceRows } from "../client/spec-linked-model";
 import type { SpecEntry, SpecLinked } from "../shared/specs";
 import { designRefs } from "../server/specs/model";
 
@@ -275,7 +312,7 @@ describe("the part tabs and the to-settle ribbon", () => {
   } as unknown as SpecEntry;
   const linked: SpecLinked = {
     workspaceId: null,
-    contract: { path: "docs/labels.md", exists: true, ops: [{ method: "POST", path: "/labels", summary: null, line: 3, uses: ["AC-01"], change: null }, { method: "DELETE", path: "/labels/:id", summary: null, line: 9, uses: [], change: null }], sections: [], approvedOn: "2026-12-02", commits: [], uncommitted: true, error: null },
+    contract: { path: "docs/labels.md", exists: true, ops: [{ method: "POST", path: "/labels", summary: null, line: 3, uses: ["AC-01"], change: null, detail: null }, { method: "DELETE", path: "/labels/:id", summary: null, line: 9, uses: [], change: null, detail: null }], sections: [], approvedOn: "2026-12-02", commits: [], uncommitted: true, error: null },
     design: [],
     gapsFile: "docs/KNOWN-GAPS.md",
     gapsExists: true,
@@ -375,5 +412,52 @@ describe("the changelog entry on accept", () => {
     await linked.recordAccepted("k", "| AC-01 | a |", "| AC-01 | b |", "Tightened AC-01.");
     const again = parseChangelog(readFileSync(path.join(root, "docs/CHANGELOG.md"), "utf8"));
     expect(again[0]).toMatchObject({ summary: "Tightened AC-01.", affected: ["SPEC-1205 AC-01"], decidedBy: "spec agent, accepted by Ren" });
+  });
+});
+
+describe("contract tab", () => {
+  const op = (method: string, path: string, line: number, uses: string[] = []) => ({ method, path, summary: null, line, uses, change: null, detail: null });
+  it("groups calls by their first two path segments only when that helps", () => {
+    expect(callGroup("/api/auth/setup")).toBe("/api/auth");
+    expect(callGroup("/api/session")).toBe("/api/session");
+    expect(callGroup("/labels")).toBe("");
+    const few = [op("GET", "/api/a/x", 1), op("GET", "/api/b/y", 2)];
+    expect(callGroups(few).map((entry) => entry.group)).toEqual([""]);
+    const many = [op("GET", "/api/a/1", 1), op("GET", "/api/a/2", 2), op("GET", "/api/b/1", 3), op("GET", "/api/a/3", 4), op("GET", "/api/b/2", 5), op("GET", "/api/c", 6)];
+    expect(callGroups(many).map((entry) => [entry.group, entry.ops.length])).toEqual([["/api/a", 3], ["/api/b", 2], ["/api/c", 1]]);
+  });
+
+  it("counts calls per rule and finds the stories a call serves through its rules", () => {
+    const spec = { requirements: [{ id: "FR-01", title: "", serves: ["US-01", "US-06"], text: null }, { id: "FR-06", title: "", serves: ["US-05"], text: null }, { id: "FR-08", title: "", serves: ["US-07", "US-06"], text: null }] };
+    const ops = [op("GET", "/a", 1, ["FR-01", "UI-01"]), op("POST", "/b", 2, ["FR-01", "FR-08"])];
+    expect(ruleCounts(spec, ops)).toEqual([{ id: "FR-01", calls: 2 }, { id: "FR-06", calls: 0 }, { id: "FR-08", calls: 1 }]);
+    expect(callStories(spec, ["FR-01", "FR-08", "AC-10"])).toEqual(["US-01", "US-06", "US-07"]);
+  });
+
+  it("builds the outline: no file title, tables and tagged entries under their section, call counts", () => {
+    const sections = [
+      { title: "Contract: SPEC-1001", line: 1, depth: 1, tag: null },
+      { title: "Data model", line: 3, depth: 2, tag: null },
+      { title: "users", line: 4, depth: 3, tag: "changed" as const },
+      { title: "installation", line: 6, depth: 3, tag: null },
+      { title: "Not persisted", line: 8, depth: 3, tag: null },
+      { title: "API", line: 10, depth: 2, tag: null },
+      { title: "Removed", line: 30, depth: 3, tag: null },
+      { title: "Error codes", line: 40, depth: 2, tag: null },
+    ];
+    const rows = contractOutline(sections, [op("GET", "/a", 12), op("POST", "/b", 20), op("POST", "/c", 41)]);
+    expect(rows.map((row) => [row.title, row.sub, row.calls])).toEqual([
+      ["Data model", false, 0],
+      ["users", true, 0],
+      ["installation", true, 0],
+      ["API", false, 2],
+      ["Error codes", false, 1],
+    ]);
+  });
+
+  it("marks path parameters and splits a request's shape from its words", () => {
+    expect(pathParts("/users/:userId/keys/{id}")).toEqual([{ text: "/users/", param: false }, { text: ":userId", param: true }, { text: "/keys/", param: false }, { text: "{id}", param: true }]);
+    expect(requestParts('{"a": string, "b": {"c": int}}, all required.')).toEqual({ shape: '{"a": string, "b": {"c": int}}', rest: "All required." });
+    expect(requestParts("none.")).toEqual({ shape: null, rest: "none." });
   });
 });
