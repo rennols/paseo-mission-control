@@ -502,6 +502,8 @@ export const ContractOpSchema = z.object({
   line: z.number().int(),
   /** Spec ids (US, FR, AC) that name this call, or that the contract names next to it. */
   uses: z.array(z.string()),
+  /** "(new)" or "(changed)" on the call's heading. */
+  change: z.enum(["new", "changed"]).nullable().default(null),
 });
 export type ContractOp = z.output<typeof ContractOpSchema>;
 

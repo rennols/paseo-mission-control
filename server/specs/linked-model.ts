@@ -267,8 +267,10 @@ export interface ParsedContract {
   sections: { title: string; line: number }[];
 }
 
+/** This spec's US, FR, AC and UI ids in `text`; ids another spec owns ("SPEC-2001 FR-04") are left out. */
 function idsIn(text: string): string[] {
-  return [...new Set((text.match(/\b(?:US|FR|AC|UI)-\d+\b/gi) ?? []).map((id) => id.toUpperCase()))];
+  const own = text.replace(/\bSPEC-\d+(?:\s+(?:US|FR|AC|UI)-\d+)?(?:\s*,\s*(?:US|FR|AC|UI)-\d+)*/gi, " ");
+  return [...new Set((own.match(/\b(?:US|FR|AC|UI)-\d+\b/gi) ?? []).map((id) => id.toUpperCase()))];
 }
 
 function openApiFromObject(doc: unknown): ParsedContract | null {
@@ -282,7 +284,7 @@ function openApiFromObject(doc: unknown): ParsedContract | null {
       if (!METHODS.includes(method.toLowerCase())) continue;
       const fields = (op ?? {}) as { summary?: unknown; operationId?: unknown };
       const summary = typeof fields.summary === "string" ? fields.summary : typeof fields.operationId === "string" ? fields.operationId : null;
-      ops.push({ method: method.toUpperCase(), path: route, summary, line: 1, uses: idsIn(JSON.stringify(op ?? {})) });
+      ops.push({ method: method.toUpperCase(), path: route, summary, line: 1, uses: idsIn(JSON.stringify(op ?? {})), change: null });
     }
   }
   const schemas = (doc as { components?: { schemas?: unknown } }).components?.schemas;
@@ -323,7 +325,7 @@ function openApiYaml(text: string): ParsedContract | null {
     }
     if (route && indent > routeIndent && key && METHODS.includes(key.toLowerCase()) && (current === null || indent <= opIndent)) {
       opIndent = indent;
-      current = { method: key.toUpperCase(), path: route, summary: null, line: i + 1, uses: [] };
+      current = { method: key.toUpperCase(), path: route, summary: null, line: i + 1, uses: [], change: null };
       ops.push(current);
       continue;
     }
@@ -354,27 +356,73 @@ function openApiYaml(text: string): ParsedContract | null {
   return { ops, sections };
 }
 
-/** Markdown or any text: `METHOD /path` mentions are calls, headings are sections. */
+/** "- **Purpose:** tell UI-01 whether setup is done (FR-01)." → "tell UI-01 whether setup is done". */
+function opSummary(block: readonly string[]): string | null {
+  const at = block.findIndex((line) => /^\s*[-*]?\s*\*\*Purpose:?\*\*/i.test(line));
+  const start = at >= 0 ? at : block.findIndex((line) => line.trim() !== "" && !/^\s*([-*|>#]|```)/.test(line));
+  if (start < 0) return null;
+  // The bullet or paragraph goes on over wrapped lines until a blank line or the next bullet.
+  const parts = [(block[start] ?? "").replace(/^\s*[-*]?\s*\*\*Purpose:?\*\*:?/i, "")];
+  for (const line of block.slice(start + 1)) {
+    if (line.trim() === "" || /^\s*([-*|>#]|```|\d+\.)/.test(line)) break;
+    parts.push(line);
+  }
+  const first = parts.join(" ");
+  const text = clean(first.replace(/`/g, ""))
+    .replace(/\s*\((?:[^()]*\b(?:US|FR|AC|UI)-\d+[^()]*)\)\s*\.?$/i, "")
+    .replace(/\.$/, "")
+    .trim();
+  return text === "" ? null : text;
+}
+
+/**
+ * Markdown or any text. A heading that names `METHOD /path` defines that call: its summary is the
+ * Purpose line (or first sentence) under it and its ids are the ones in its block. Without such
+ * headings, every `METHOD /path` mention is a call, named after the section it sits in.
+ */
 function textContract(text: string): ParsedContract {
-  const ops: ContractOp[] = [];
   const sections: { title: string; line: number }[] = [];
   const lines = text.split(/\r?\n/);
+  const heads: { at: number; depth: number; title: string }[] = [];
+  let fence = false;
+  lines.forEach((line, index) => {
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    if (fence) return;
+    const head = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (head) heads.push({ at: index, depth: (head[1] ?? "").length, title: clean((head[2] ?? "").replace(/`/g, "")) });
+  });
+  const defined: ContractOp[] = [];
+  heads.forEach((head, n) => {
+    const calls = [...head.title.matchAll(INLINE_OP)];
+    if (calls.length === 0) return;
+    const end = heads.slice(n + 1).find((next) => next.depth <= head.depth)?.at ?? lines.length;
+    const block = lines.slice(head.at + 1, end);
+    const uses = idsIn(`${head.title}\n${block.join("\n")}`).sort(sortIds);
+    const change = /\((new|changed)\)/i.exec(head.title)?.[1]?.toLowerCase() as "new" | "changed" | undefined;
+    for (const match of calls) {
+      const method = (match[1] ?? "").toUpperCase();
+      const route = (match[2] ?? "").replace(/[.,;:]+$/, "");
+      if (defined.some((op) => op.method === method && op.path === route)) continue;
+      defined.push({ method, path: route, summary: opSummary(block), line: head.at + 1, uses, change: change ?? null });
+    }
+  });
+  for (const head of heads) if (!/\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\//.test(head.title)) sections.push({ title: head.title, line: head.at + 1 });
+  if (defined.length > 0) return { ops: defined, sections };
+
+  const ops: ContractOp[] = [];
   let heading: string | null = null;
   lines.forEach((line, index) => {
-    const head = /^(#{1,4})\s+(.+?)\s*#*\s*$/.exec(line);
-    if (head) {
-      heading = clean((head[2] ?? "").replace(/`/g, ""));
-      sections.push({ title: heading, line: index + 1 });
-    }
+    const head = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (head) heading = clean((head[2] ?? "").replace(/`/g, ""));
     for (const match of line.matchAll(INLINE_OP)) {
       const method = (match[1] ?? "").toUpperCase();
       const route = (match[2] ?? "").replace(/[.,;:]+$/, "");
       if (ops.some((op) => op.method === method && op.path === route)) continue;
       const summary = head ? null : heading;
-      ops.push({ method, path: route, summary: summary && !summary.includes(route) ? summary : null, line: index + 1, uses: idsIn(line) });
+      ops.push({ method, path: route, summary: summary && !summary.includes(route) ? summary : null, line: index + 1, uses: idsIn(line), change: null });
     }
   });
-  return { ops, sections: ops.length > 0 ? sections.filter((section) => !/\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\//.test(section.title)) : sections };
+  return { ops, sections };
 }
 
 export function parseContract(text: string, file: string): ParsedContract {
