@@ -17,9 +17,11 @@ with plugin rows would break Paseo's own folding.
 
 Since 2026-12-10 Mission Control opens on the Specs tab alone: spec-driven development is the focus.
 The Live, Office, Queue and Review tabs, the sidebar's "need you" badge and the Watchdog and Queue
-settings pages are hidden. This hides UI only. The watchdog, queue dispatcher, review inbox, collision
-radar and chat add-ons (summary card, test and edit cards, reply pills, `/p`, branch badges) keep
-running. To bring everything back, open Settings → Plugins → Mission Control → Layout and turn off
+settings pages are hidden, and the server pauses the watchdog (hooks and timer), queue dispatcher
+(no task starts, no unattended stop), Review inbox and collision radar hooks, and Office's live
+follow. Hooks stay registered and return at once. Specs and the chat add-ons (summary card, test and
+edit cards, reply pills, `/p`, branch badges) keep running. Tasks already running keep their state;
+agents that finish while paused don't get a Review inbox item. To bring everything back, open Settings → Plugins → Mission Control → Layout and turn off
 "Specs only" (`shared/layout.ts`, host-scoped, saved per host).
 
 ## Layout
