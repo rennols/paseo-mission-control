@@ -32,6 +32,7 @@ export function specPreamble(spec: PreambleSpec, projectName: string, absolutePa
     "Rules:",
     "- Don't create, edit or delete any file, and don't run commands that change anything. Reading is fine.",
     "- When the user asks for a change to the spec, reply with one or two lines on what you changed, then the whole new file in one fenced block that starts with ```spec and ends with ```. Mission Control shows it as a diff and the user accepts or rejects it.",
+    `- Put a changelog block before the spec block: a fenced block that starts with \`\`\`changelog, whose first line is a one-line summary, then "- **Affected:** <ids, spec-qualified: ${spec.id} FR-02, ${spec.id} AC-04; contract sections>", "- **Before → after:** <previous behavior> → <new behavior>" and "- **Why:** <one or two sentences>". Mission Control adds the date and who decided to docs/CHANGELOG.md when the user accepts.`,
     ...(spec.template ? TEMPLATE_RULES : LIST_RULES),
   ].join("\n");
 }
@@ -41,11 +42,15 @@ export function firstMessage(preamble: string, text: string): string {
   return `${preamble}${PREAMBLE_END}${text}`;
 }
 
+const CONTRACT_ASK =
+  "The contract named by `contract:` in the front matter changed. Read it and the spec, list where they differ (calls, fields, limits, errors), then update the spec's requirements, data and acceptance to match the contract. Don't edit the contract. Keep existing ids. Reply with the whole new file in a ```spec block.";
+
 const ASK_LIST: Record<SpecAsk, string> = {
   split: "Split the user stories into smaller ones, each small enough for one agent turn. Keep the goal. Give every new story its own acceptance line. Reply with the whole new file in a ```spec block.",
   testable: "Rewrite the acceptance criteria so each line can be checked by a test or a command: name the number, the limit or the visible result. Don't change the stories. Reply with the whole new file in a ```spec block.",
   gaps: "Read the spec for gaps and conflicts: stories that don't serve the goal, stories with no acceptance line, acceptance lines no story needs, contradictions, and anything another spec in this folder already covers. List what you found, then reply with the whole new file in a ```spec block with the fixes, and add anything you can't decide to Open questions.",
   recommend: "For each item under Open questions, add a sub-item \"Recommended: <answer> — <why>\" with your best answer, and \"Option: <answer>\" for the other answers worth considering. Don't answer them in the text. Reply with the whole new file in a ```spec block.",
+  contract: CONTRACT_ASK,
 };
 
 const ASK_TEMPLATE: Record<SpecAsk, string> = {
@@ -53,6 +58,7 @@ const ASK_TEMPLATE: Record<SpecAsk, string> = {
   testable: "Rewrite the AC rows so each criterion can be checked by a test or a command (name the number, the limit or the visible result), fill every \"How it is proven\" cell, and add an AC row for any FR no row covers. Keep existing ids. Reply with the whole new file in a ```spec block.",
   gaps: "Read the spec for gaps: stories no FR serves, FRs no AC covers, FRs that don't say who may do it or what happens on failure, UI blocks missing loading, empty, error or no-permission states, contradictions, and anything another spec in this folder already covers. List what you found, then reply with the whole new file in a ```spec block with the fixes. Add what you can't decide as open rows of Open questions and dependencies.",
   recommend: "For each open row of Open questions and dependencies, write your best answer in its Resolution cell as \"Recommended: <answer> — <why>. Option: <other answer>.\" Leave Status open: the owner resolves rows. Reply with the whole new file in a ```spec block.",
+  contract: CONTRACT_ASK,
 };
 
 /** What each quick ask says, for the template or for a free-form spec. */

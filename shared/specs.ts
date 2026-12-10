@@ -413,6 +413,7 @@ export const SPEC_ASKS = {
   testable: "Make acceptance testable",
   gaps: "Find gaps and conflicts",
   recommend: "Recommend answers to open questions",
+  contract: "Update the spec to match its contract",
 } as const;
 export type SpecAsk = keyof typeof SPEC_ASKS;
 export const SpecAskSchema = z.enum(Object.keys(SPEC_ASKS) as [SpecAsk, ...SpecAsk[]]);
@@ -440,5 +441,131 @@ export const specProposalAccept = defineRpc({
 export const specProposalDiscard = defineRpc({
   name: "specs.proposal.discard",
   input: z.object({ key: z.string(), proposalId: z.string() }),
+  output: Result,
+});
+
+// ---------------------------------------------------------------------------------------------
+// What a spec links to: its contract, its design frames, and the project's known gaps and
+// changelog (docs/KNOWN-GAPS.md and docs/CHANGELOG.md, one of each per project, in the owner's
+// formats). Read when a spec page opens; only a gap's Decision line is ever written from here.
+// ---------------------------------------------------------------------------------------------
+
+/** The three decisions a known gap can carry, as the owner's format writes them. */
+export const GAP_DECISIONS = ["later", "owner", "accepted"] as const;
+export const GapDecisionSchema = z.enum(GAP_DECISIONS);
+export type GapDecision = z.output<typeof GapDecisionSchema>;
+export const GAP_DECISION_LABEL: Record<GapDecision, string> = { later: "Fix later", owner: "Owner to decide", accepted: "Accepted" };
+
+/** `### SPEC-AANN AC-03: title` with Spec says, Code does, Found by and Decision lines. */
+export const SpecGapSchema = z.object({
+  /** Line of the `###` heading in KNOWN-GAPS.md, 0-based. With `heading`, names the gap for a write. */
+  at: z.number().int(),
+  heading: z.string(),
+  /** The spec ids the heading names ("SPEC-1205"), upper case. */
+  specs: z.array(z.string()),
+  /** "AC-03", "FR-02" when the heading names one. */
+  ref: z.string().nullable(),
+  title: z.string(),
+  says: z.string().nullable(),
+  does: z.string().nullable(),
+  /** From the `file:line` in backticks on the Code does line. */
+  file: z.string().nullable(),
+  line: z.number().int().nullable(),
+  foundBy: z.string().nullable(),
+  /** Null when the Decision line is missing or says something else. */
+  decision: GapDecisionSchema.nullable(),
+  /** The Decision line as written. */
+  decisionText: z.string().nullable(),
+});
+export type SpecGap = z.output<typeof SpecGapSchema>;
+
+/** `## YYYY-MM-DD — SPEC-AANN[, …]: summary` with Affected, Before → after, Why and Decided by. */
+export const SpecChangeSchema = z.object({
+  date: z.string(),
+  specs: z.array(z.string()),
+  summary: z.string(),
+  /** The Affected line split on commas and semicolons. */
+  affected: z.array(z.string()),
+  before: z.string().nullable(),
+  after: z.string().nullable(),
+  why: z.string().nullable(),
+  decidedBy: z.string().nullable(),
+});
+export type SpecChange = z.output<typeof SpecChangeSchema>;
+
+export const ContractOpSchema = z.object({
+  method: z.string(),
+  path: z.string(),
+  summary: z.string().nullable(),
+  /** 1-based line in the contract file. */
+  line: z.number().int(),
+  /** Spec ids (US, FR, AC) that name this call, or that the contract names next to it. */
+  uses: z.array(z.string()),
+});
+export type ContractOp = z.output<typeof ContractOpSchema>;
+
+export const SpecContractSchema = z.object({
+  /** Relative to the project, as the front matter says. */
+  path: z.string(),
+  exists: z.boolean(),
+  ops: z.array(ContractOpSchema),
+  /** Headings of a Markdown contract, or schema names of an OpenAPI one, with 1-based lines. */
+  sections: z.array(z.object({ title: z.string(), line: z.number().int() })),
+  /** The date in approved_by, when there is one. */
+  approvedOn: z.string().nullable(),
+  /** Commits that touched the contract after the approval day (newest first, at most 10). */
+  commits: z.array(z.object({ sha: z.string(), date: z.string(), subject: z.string() })),
+  /** The contract has changes not committed yet. */
+  uncommitted: z.boolean(),
+  error: z.string().nullable(),
+});
+export type SpecContract = z.output<typeof SpecContractSchema>;
+
+export const DesignFrameSchema = z.object({
+  path: z.string(),
+  name: z.string(),
+  kind: z.enum(["image", "html", "other"]),
+  /** The UI-NN block the file name or the block's text points at. */
+  ui: z.string().nullable(),
+  exists: z.boolean(),
+});
+export type DesignFrame = z.output<typeof DesignFrameSchema>;
+
+export const SpecLinkedSchema = z.object({
+  /** A Paseo workspace on the project's own folder, to open files in. Null when there is none. */
+  workspaceId: z.string().nullable(),
+  contract: SpecContractSchema.nullable(),
+  design: z.array(DesignFrameSchema),
+  gapsFile: z.string(),
+  gapsExists: z.boolean(),
+  /** KNOWN-GAPS.md's mtime: a decision write is refused when it changed. */
+  gapsEditedAt: z.number(),
+  gaps: z.array(SpecGapSchema),
+  changelogFile: z.string(),
+  changelogExists: z.boolean(),
+  /** Newest first. */
+  changelog: z.array(SpecChangeSchema),
+  /** `git config user.name` in the project: what Decided by says for your decisions. */
+  gitUser: z.string().nullable(),
+});
+export type SpecLinked = z.output<typeof SpecLinkedSchema>;
+
+export const specLinked = defineRpc({
+  name: "specs.linked",
+  input: z.object({ key: z.string() }),
+  output: z.object({ ok: z.boolean(), message: z.string(), linked: SpecLinkedSchema.nullable() }),
+});
+
+/** One design file to show: an image as a data URL, or an HTML mockup's text. Up to 4 MB. */
+export const specDesignFile = defineRpc({
+  name: "specs.design.file",
+  input: z.object({ key: z.string(), path: z.string() }),
+  output: z.object({ ok: z.boolean(), message: z.string(), dataUrl: z.string().nullable(), html: z.string().nullable() }),
+});
+
+/** Rewrites one gap's Decision line in docs/KNOWN-GAPS.md. Refused when the file changed. Never commits. */
+export const specGapDecide = defineRpc({
+  name: "specs.gap.decide",
+  input: z.object({ key: z.string(), at: z.number().int(), heading: z.string(), decision: GapDecisionSchema, editedAt: z.number() }),
   output: Result,
 });

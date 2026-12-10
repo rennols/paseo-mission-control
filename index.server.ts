@@ -19,6 +19,9 @@ import {
   specSendComments,
   specSetStatus,
   specsWatch,
+  specLinked,
+  specDesignFile,
+  specGapDecide,
 } from "./shared/specs";
 import {
   addPlan,
@@ -68,6 +71,7 @@ import { createWorkFeed } from "./server/queue/work-feed";
 import { resolveStateDirectory } from "./server/paths";
 import { createRadar } from "./server/radar/radar";
 import { createSpecChat } from "./server/specs/agent";
+import { createLinked } from "./server/specs/linked";
 import { createReviews } from "./server/specs/review";
 import { createSpecs } from "./server/specs/specs";
 import { openStateStore } from "./server/state/store";
@@ -198,7 +202,8 @@ export default function contribute(server: PluginServerContext) {
   const offRegistrySpecs = registry.onChange(() => specs.workChanged());
   // Specs tab chat and review: one agent per spec, your review kept in the state file.
   const reviews = createReviews(store, log);
-  const specChat = createSpecChat({ specs, reviews, catalog, registry, store, log });
+  const linked = createLinked({ specs, log });
+  const specChat = createSpecChat({ specs, reviews, catalog, registry, store, log, onAccepted: (key, before, after, note) => linked.recordAccepted(key, before, after, note) });
   const offRegistryChat = registry.onChange(() => specChat.agentsChanged());
 
   // The SDK arrives with the first hook, RPC or subscription (Paseo 0.17.4 doesn't give it to the
@@ -348,6 +353,12 @@ export default function contribute(server: PluginServerContext) {
     const found = specs.find(input.key);
     return found ? { ok: true, message: "", spec: found.spec } : { ok: false, message: "That spec is not on this host any more.", spec: null };
   });
+  paseo.handle(specLinked, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return linked.linked(api, input.key);
+  });
+  paseo.handle(specDesignFile, async (input) => linked.designFile(input.key, input.path));
+  paseo.handle(specGapDecide, async (input) => linked.decide(input.key, input.at, input.heading, input.decision, input.editedAt));
   paseo.handle(specApprove, async (input, { paseo: api }) => {
     paseo.capture(api);
     return specs.approve(input.projectId, input.path, input.editedAt);

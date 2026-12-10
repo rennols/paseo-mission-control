@@ -24,7 +24,7 @@ with plugin rows would break Paseo's own folding.
 | `server/watchdog/` | Daemon subprocess | Turn analysis, counting rules, read-only git check, hook wiring. |
 | `server/needs/` | Daemon subprocess | Needs you items and the card actions (RPC handlers). |
 | `server/live/` | Daemon subprocess | Agent registry, lanes, host directories, the snapshot feed. |
-| `server/specs/` | Daemon subprocess | Specs tab: reads and watches each project's `docs/specs`, links `after:`, writes a spec only on click. |
+| `server/specs/` | Daemon subprocess | Specs tab: reads and watches each project's `docs/specs`, links `after:`, reads the spec's contract, design, `docs/KNOWN-GAPS.md` and `docs/CHANGELOG.md`, writes only on click. |
 | `server/queue/` | Daemon subprocess | Task queue, slot rules, dispatcher, unattended stop, Add task catalog, plans (spec folders with dependencies). |
 | `server/report/` | Daemon subprocess | Overnight report: window and per-run rules, built from stored state only. |
 | `server/inbox/` | Daemon subprocess | Review inbox: read-only git review, one file's diff on click, commit/push/`gh pr create` on click. |
@@ -228,6 +228,43 @@ folder, one row per `.md` file (README.md skipped, at most 200, 64 KB each read)
 Test on a real daemon: register a project with `paseo project create <path>`, put a few specs in
 `<path>/docs/specs`, open Mission Control → Specs. Edit a file in your editor and the row updates
 (fs.watch). Click Draft and check `git diff` shows only the `status:` line.
+
+### Spec parts: stories, acceptance, contract, design, known gaps, changelog
+
+Under a spec's title a strip of six tiles shows how far each part is, as a count and a shape
+(filled tick ready, half circle partly there, triangle needs a look, dashed ring not there; never
+colour alone). Each tile opens its view; the first tile goes back to the whole file.
+
+- **Stories**: a Ready to build bar (every story has acceptance, every criterion serves a story,
+  contract unchanged since approval, every UI block drawn, no open questions, every gap decided)
+  and a trace: each story with its acceptance ids, contract calls, UI blocks and gaps. Acceptance
+  lines that serve no story sit in their own row. "Ask the spec agent to close gaps" sends the
+  Refactor gaps request.
+- **Contract**: the file in `contract:`. OpenAPI (YAML or JSON) paths, or `POST /labels` lines in a
+  Markdown contract, each with the spec ids that name it (FR/AC/US text, or ids next to the call in
+  the contract). A call no story uses is dashed. When git shows commits to the contract after the
+  approval day (or uncommitted edits), a banner offers "Update spec to match", which asks the spec
+  agent. Mission Control never edits the contract.
+- **Design**: the files in `design:`. Images and HTML mockups render inline (HtmlFrame, sandboxed);
+  `ui-01` in a file name (or a UI block naming the file) ties it to that block. UI blocks with no
+  file show "No mockup yet".
+- **Known gaps**: `docs/KNOWN-GAPS.md`, one per project. Each `### SPEC-AANN AC-03: title` entry
+  with Spec says, Code does (`file:line` opens in Paseo), Found by and Decision. Accept, Fix later
+  and Owner to decide rewrite only that gap's Decision line (`accepted by owner YYYY-MM-DD`,
+  `fix later`, `owner to decide`), refused if the file changed since you opened it.
+- **Changelog**: `docs/CHANGELOG.md`, one per project, newest first. Each
+  `## YYYY-MM-DD — SPEC-AANN[, SPEC-AANN]: summary` entry with Affected, Before → after, Why and
+  Decided by. Accepting a spec agent proposal adds an entry at the top: the agent writes a
+  ```` ```changelog ```` block (summary, Affected, Before → after, Why) and Mission Control adds the
+  date and `Decided by: spec agent, accepted by <git config user.name>`.
+- File links open in Paseo's file tab (Paseo 0.19+ with a workspace on the project folder);
+  otherwise the path is shown as text. Reads stay inside the project; git runs read-only
+  (`config user.name`, `log`, `status --porcelain`) with a 5 s timeout.
+
+Test on a real daemon: add `docs/KNOWN-GAPS.md` and `docs/CHANGELOG.md` in the formats above, a
+`contract:` and `design:` in a spec, commit a change to the contract dated after `approved_by`,
+open the spec and its tiles. Click Accept on a gap and check `git diff` shows only its Decision
+line. Accept a spec agent proposal and check the new CHANGELOG.md entry.
 
 ## Queue plans
 

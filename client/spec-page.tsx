@@ -36,6 +36,8 @@ import { MarkdownBlock, ProjectDot, SpecGlyph, StageGlyph, StoryText, TextButton
 import { coverage, currentSection, outline, type CoverageRow, type OutlineItem } from "./spec-outline";
 import { SpecQuestions } from "./spec-questions";
 import { SpecReviewPage } from "./spec-review";
+import { PartStrip, PartView, useLinked } from "./spec-linked";
+import type { Part } from "./spec-linked-model";
 
 export type PageMode = "read" | "questions" | "review" | "changes" | "edit";
 
@@ -238,8 +240,9 @@ const REFACTOR_DETAIL: Record<SpecAsk, string> = {
   testable: "Numbers and visible results",
   gaps: "Missing, extra and conflicting parts",
   recommend: "",
+  contract: "Calls, fields and limits from the contract",
 };
-const REFACTOR_ICON: Record<SpecAsk, Parameters<typeof LineIcon>[0]["name"]> = { split: "list-tree", testable: "flask-conical", gaps: "search", recommend: "message-square" };
+const REFACTOR_ICON: Record<SpecAsk, Parameters<typeof LineIcon>[0]["name"]> = { split: "list-tree", testable: "flask-conical", gaps: "search", recommend: "message-square", contract: "arrow-left-right" };
 
 export function SpecPage({
   theme,
@@ -253,6 +256,7 @@ export function SpecPage({
   onBack,
   chat,
   review,
+  openWorkspace = null,
 }: {
   theme: PluginTheme;
   compact: boolean;
@@ -265,6 +269,8 @@ export function SpecPage({
   onBack: (() => void) | null;
   chat: SpecChat | null;
   review: SpecReview | null;
+  /** Shows a Paseo workspace, after a file is opened in it. Null where the app can't navigate. */
+  openWorkspace?: ((workspaceId: string) => void) | null;
 }) {
   const c = theme.colors;
   const { spec, project } = item;
@@ -292,6 +298,11 @@ export function SpecPage({
     setMenu(null);
     setEditing(null);
   }, [spec.key]);
+  // The parts strip under the title: the whole spec, or one of its six parts.
+  const [part, setPart] = useState<Part>("doc");
+  useEffect(() => setPart("doc"), [spec.key]);
+  const { linked, error: linkedError, reload: reloadLinked } = useLinked(spec);
+
 
   const pad = compact ? 14 : 32;
   const proposal = chat?.who === "spec" ? chat.proposal : null;
@@ -462,6 +473,21 @@ export function SpecPage({
           <TextButton theme={theme} strong icon="check" label="Accept and write to spec" disabled={busy !== null} onPress={() => void run("accept", () => accept({ key: spec.key, proposalId: proposal.id, editedAt: proposal.editedAt })).then((ok) => ok && onMode("read"))} />
         </View>
       </View>
+    );
+  } else if (part !== "doc") {
+    body = (
+      <PartView
+        theme={theme}
+        spec={spec}
+        part={part}
+        linked={linked}
+        error={linkedError}
+        open={{ workspaceId: linked?.workspaceId ?? null, openWorkspace }}
+        compact={compact}
+        pad={pad}
+        onPart={setPart}
+        onWrote={reloadLinked}
+      />
     );
   } else {
     const waits = spec.waitsFor.map((key) => byKey.get(key));
@@ -719,6 +745,11 @@ export function SpecPage({
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
       {header}
+      {mode === "read" ? (
+        <View style={{ paddingHorizontal: compact ? 0 : pad - 12 }}>
+          <PartStrip theme={theme} spec={spec} linked={linked} part={part} onPart={setPart} compact={compact} />
+        </View>
+      ) : null}
       {body}
     </View>
   );

@@ -123,6 +123,7 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
         onBack={compact ? () => setSelected(null) : null}
         chat={chat}
         review={reviews[current.spec.key] ?? null}
+        openWorkspace={navigation && typeof navigation.openWorkspace === "function" ? (workspaceId: string) => navigation.openWorkspace({ workspaceId }) : null}
       />
     ) : null;
   const chatPanel =
