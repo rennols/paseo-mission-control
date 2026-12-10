@@ -504,6 +504,17 @@ export const ContractOpSchema = z.object({
   uses: z.array(z.string()),
   /** "(new)" or "(changed)" on the call's heading. */
   change: z.enum(["new", "changed"]).nullable().default(null),
+  /** The Auth, Request, Response and Errors bullets under the call's heading, when it has them. */
+  detail: z
+    .object({
+      auth: z.string().nullable(),
+      request: z.string().nullable(),
+      response: z.string().nullable(),
+      /** Status codes named in Errors, each with its error code in plain words ("invalid input"). */
+      errors: z.array(z.object({ status: z.number().int(), label: z.string() })),
+    })
+    .nullable()
+    .default(null),
 });
 export type ContractOp = z.output<typeof ContractOpSchema>;
 
@@ -513,7 +524,16 @@ export const SpecContractSchema = z.object({
   exists: z.boolean(),
   ops: z.array(ContractOpSchema),
   /** Headings of a Markdown contract, or schema names of an OpenAPI one, with 1-based lines. */
-  sections: z.array(z.object({ title: z.string(), line: z.number().int() })),
+  sections: z.array(
+    z.object({
+      title: z.string(),
+      line: z.number().int(),
+      /** Heading depth (1 = #). OpenAPI schema names are 2. */
+      depth: z.number().int().default(2),
+      /** "new" or "changed" from the heading's parentheses, such as "(new, schema.X)". */
+      tag: z.enum(["new", "changed"]).nullable().default(null),
+    }),
+  ),
   /** The date in approved_by, when there is one. */
   approvedOn: z.string().nullable(),
   /** Commits that touched the contract after the approval day (newest first, at most 10). */

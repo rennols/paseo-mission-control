@@ -262,9 +262,10 @@ export function withoutChangeBlock(note: string): string {
 const METHODS = ["get", "post", "put", "patch", "delete", "head", "options"];
 const INLINE_OP = /\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\/[^\s`|)"'<>]*)/g;
 
+type Section = { title: string; line: number; depth: number; tag: "new" | "changed" | null };
 export interface ParsedContract {
   ops: ContractOp[];
-  sections: { title: string; line: number }[];
+  sections: Section[];
 }
 
 /** This spec's US, FR, AC and UI ids in `text`; ids another spec owns ("SPEC-2001 FR-04") are left out. */
@@ -284,11 +285,11 @@ function openApiFromObject(doc: unknown): ParsedContract | null {
       if (!METHODS.includes(method.toLowerCase())) continue;
       const fields = (op ?? {}) as { summary?: unknown; operationId?: unknown };
       const summary = typeof fields.summary === "string" ? fields.summary : typeof fields.operationId === "string" ? fields.operationId : null;
-      ops.push({ method: method.toUpperCase(), path: route, summary, line: 1, uses: idsIn(JSON.stringify(op ?? {})), change: null });
+      ops.push({ method: method.toUpperCase(), path: route, summary, line: 1, uses: idsIn(JSON.stringify(op ?? {})), change: null, detail: null });
     }
   }
   const schemas = (doc as { components?: { schemas?: unknown } }).components?.schemas;
-  const sections = schemas && typeof schemas === "object" ? Object.keys(schemas).map((title) => ({ title, line: 1 })) : [];
+  const sections = schemas && typeof schemas === "object" ? Object.keys(schemas).map((title) => ({ title, line: 1, depth: 2, tag: null })) : [];
   return { ops, sections };
 }
 
@@ -325,7 +326,7 @@ function openApiYaml(text: string): ParsedContract | null {
     }
     if (route && indent > routeIndent && key && METHODS.includes(key.toLowerCase()) && (current === null || indent <= opIndent)) {
       opIndent = indent;
-      current = { method: key.toUpperCase(), path: route, summary: null, line: i + 1, uses: [], change: null };
+      current = { method: key.toUpperCase(), path: route, summary: null, line: i + 1, uses: [], change: null, detail: null };
       ops.push(current);
       continue;
     }
@@ -335,7 +336,7 @@ function openApiYaml(text: string): ParsedContract | null {
       for (const id of idsIn(line)) if (!current.uses.includes(id)) current.uses.push(id);
     }
   }
-  const sections: { title: string; line: number }[] = [];
+  const sections: Section[] = [];
   const components = lines.findIndex((line) => /^components\s*:\s*$/.test(line));
   if (components >= 0) {
     const schemas = lines.findIndex((line, index) => index > components && /^\s+schemas\s*:\s*$/.test(line));
@@ -349,30 +350,86 @@ function openApiYaml(text: string): ParsedContract | null {
         if (indent <= base) break;
         if (nameIndent < 0) nameIndent = indent;
         const key = yamlKey(line);
-        if (indent === nameIndent && key) sections.push({ title: key, line: i + 1 });
+        if (indent === nameIndent && key) sections.push({ title: key, line: i + 1, depth: 2, tag: null });
       }
     }
   }
   return { ops, sections };
 }
 
-/** "- **Purpose:** tell UI-01 whether setup is done (FR-01)." → "tell UI-01 whether setup is done". */
-function opSummary(block: readonly string[]): string | null {
-  const at = block.findIndex((line) => /^\s*[-*]?\s*\*\*Purpose:?\*\*/i.test(line));
-  const start = at >= 0 ? at : block.findIndex((line) => line.trim() !== "" && !/^\s*([-*|>#]|```)/.test(line));
-  if (start < 0) return null;
-  // The bullet or paragraph goes on over wrapped lines until a blank line or the next bullet.
-  const parts = [(block[start] ?? "").replace(/^\s*[-*]?\s*\*\*Purpose:?\*\*:?/i, "")];
-  for (const line of block.slice(start + 1)) {
-    if (line.trim() === "" || /^\s*([-*|>#]|```|\d+\.)/.test(line)) break;
+const BLOCK_START = /^\s*([-*|>#]|```|\d+\.)/;
+
+/** The text of the `- **Name:**` bullet in `block`, joined over its wrapped lines; null when absent. */
+function field(block: readonly string[], name: string): string | null {
+  const head = new RegExp(`^\\s*[-*]?\\s*\\*\\*${name}:?\\*\\*:?`, "i");
+  const at = block.findIndex((line) => head.test(line));
+  if (at < 0) return null;
+  const parts = [(block[at] ?? "").replace(head, "")];
+  for (const line of block.slice(at + 1)) {
+    if (line.trim() === "" || BLOCK_START.test(line)) break;
     parts.push(line);
   }
-  const first = parts.join(" ");
-  const text = clean(first.replace(/`/g, ""))
-    .replace(/\s*\((?:[^()]*\b(?:US|FR|AC|UI)-\d+[^()]*)\)\s*\.?$/i, "")
-    .replace(/\.$/, "")
-    .trim();
+  const text = clean(parts.join(" ").replace(/`/g, ""));
   return text === "" ? null : text;
+}
+
+/** "tell UI-01 whether setup is done (FR-01)." → "tell UI-01 whether setup is done". */
+function trimIds(text: string): string {
+  return text.replace(/\s*\((?:[^()]*\b(?:US|FR|AC|UI)-\d+[^()]*)\)\s*\.?$/i, "").replace(/\.$/, "").trim();
+}
+
+/** The Purpose bullet, or else the first paragraph under the heading. */
+function opSummary(block: readonly string[]): string | null {
+  const purpose = field(block, "Purpose");
+  if (purpose) return trimIds(purpose) || null;
+  const start = block.findIndex((line) => line.trim() !== "" && !BLOCK_START.test(line));
+  if (start < 0) return null;
+  const parts = [block[start] ?? ""];
+  for (const line of block.slice(start + 1)) {
+    if (line.trim() === "" || BLOCK_START.test(line)) break;
+    parts.push(line);
+  }
+  return trimIds(clean(parts.join(" ").replace(/`/g, ""))) || null;
+}
+
+/** "INVALID_INPUT" → "invalid input". */
+function errorWords(code: string): string {
+  return code.toLowerCase().replace(/_/g, " ");
+}
+
+/** "400 `INVALID_INPUT` — missing field; 409 `CONFLICT` …" → [{400, invalid input}, {409, conflict}]. */
+export function errorCodes(text: string | null): { status: number; label: string }[] {
+  if (!text) return [];
+  const out: { status: number; label: string }[] = [];
+  for (const match of text.matchAll(/\b([1-5]\d\d)\b(?:\s+([A-Z][A-Z_]{2,}))?/g)) {
+    const status = Number(match[1]);
+    if (out.some((entry) => entry.status === status)) continue;
+    out.push({ status, label: match[2] ? errorWords(match[2]) : "" });
+  }
+  return out;
+}
+
+function opDetail(block: readonly string[]): ContractOp["detail"] {
+  const auth = field(block, "Auth");
+  const request = field(block, "Request");
+  const response = field(block, "Response");
+  const errors = errorCodes(field(block, "Errors"));
+  return auth || request || response || errors.length > 0 ? { auth, request, response, errors } : null;
+}
+
+/** "`users` (existing `schema.User`, changed) (FR-08)" → { title: "users", tag: "changed" }. */
+export function sectionTitle(raw: string): { title: string; tag: "new" | "changed" | null } {
+  let title = clean(raw.replace(/`/g, ""));
+  let tag: "new" | "changed" | null = null;
+  for (;;) {
+    const paren = /\s*\(([^()]*)\)\s*$/.exec(title);
+    if (!paren || paren.index === 0) break;
+    const words = (paren[1] ?? "").toLowerCase();
+    if (!tag && /(^|[\s,])new([\s,]|$)/.test(words)) tag = "new";
+    else if (!tag && /(^|[\s,])changed([\s,]|$)/.test(words)) tag = "changed";
+    title = title.slice(0, paren.index).trim();
+  }
+  return { title, tag };
 }
 
 /**
@@ -381,15 +438,15 @@ function opSummary(block: readonly string[]): string | null {
  * headings, every `METHOD /path` mention is a call, named after the section it sits in.
  */
 function textContract(text: string): ParsedContract {
-  const sections: { title: string; line: number }[] = [];
+  const sections: Section[] = [];
   const lines = text.split(/\r?\n/);
-  const heads: { at: number; depth: number; title: string }[] = [];
+  const heads: { at: number; depth: number; title: string; raw: string }[] = [];
   let fence = false;
   lines.forEach((line, index) => {
     if (/^\s*(```|~~~)/.test(line)) fence = !fence;
     if (fence) return;
     const head = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
-    if (head) heads.push({ at: index, depth: (head[1] ?? "").length, title: clean((head[2] ?? "").replace(/`/g, "")) });
+    if (head) heads.push({ at: index, depth: (head[1] ?? "").length, title: clean((head[2] ?? "").replace(/`/g, "")), raw: head[2] ?? "" });
   });
   const defined: ContractOp[] = [];
   heads.forEach((head, n) => {
@@ -403,10 +460,10 @@ function textContract(text: string): ParsedContract {
       const method = (match[1] ?? "").toUpperCase();
       const route = (match[2] ?? "").replace(/[.,;:]+$/, "");
       if (defined.some((op) => op.method === method && op.path === route)) continue;
-      defined.push({ method, path: route, summary: opSummary(block), line: head.at + 1, uses, change: change ?? null });
+      defined.push({ method, path: route, summary: opSummary(block), line: head.at + 1, uses, change: change ?? null, detail: opDetail(block) });
     }
   });
-  for (const head of heads) if (!/\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\//.test(head.title)) sections.push({ title: head.title, line: head.at + 1 });
+  for (const head of heads) if (!/\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\//.test(head.title)) sections.push({ ...sectionTitle(head.raw), line: head.at + 1, depth: head.depth });
   if (defined.length > 0) return { ops: defined, sections };
 
   const ops: ContractOp[] = [];
@@ -419,7 +476,7 @@ function textContract(text: string): ParsedContract {
       const route = (match[2] ?? "").replace(/[.,;:]+$/, "");
       if (ops.some((op) => op.method === method && op.path === route)) continue;
       const summary = head ? null : heading;
-      ops.push({ method, path: route, summary: summary && !summary.includes(route) ? summary : null, line: index + 1, uses: idsIn(line), change: null });
+      ops.push({ method, path: route, summary: summary && !summary.includes(route) ? summary : null, line: index + 1, uses: idsIn(line), change: null, detail: null });
     }
   });
   return { ops, sections };
