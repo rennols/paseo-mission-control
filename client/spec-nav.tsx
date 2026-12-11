@@ -12,48 +12,30 @@ import { Pressable, TextInput as RNTextInput, Text, View } from "react-native";
 import { SPEC_STAGE_LABEL, SPEC_STATUS_LABEL, isClosed, type SpecEntry, type SpecProject, type SpecStatus } from "../shared/specs";
 import { FONT, LineIcon, MONO, formatElapsed, tint } from "./parts";
 import { ProjectDot, ProjectTag, SpecGlyph, StageGlyph, Warn } from "./spec-parts";
-import { counts, hereFirst, modules, needsYou, search, working, type Module, type NavItem } from "./spec-nav-model";
+import { byProject, counts, hereFirst, modules, needsYou, rowShape, search, working, type Module, type NavItem } from "./spec-nav-model";
+import { SvgBox } from "./queue-board";
+import { ringSvg } from "./specs-art";
 
-const BAR_ORDER: SpecStatus[] = ["done", "implementing", "approved", "review", "draft", "cancelled"];
-
-/** How much is finished, in one tone: no colour key to learn. The words are in its label. */
-function Bar({ theme, specs, width }: { theme: PluginTheme; specs: readonly SpecEntry[]; width?: number }) {
+/** How much of a project is finished, as a ring; the numbers sit beside it. */
+function Ring({ theme, done, total, size = 14 }: { theme: PluginTheme; done: number; total: number; size?: number }) {
   const c = theme.colors;
-  const total = specs.length;
-  const n = counts(specs);
-  const finished = specs.filter((spec) => isClosed(spec.status)).length;
-  return (
-    <View
-      accessible
-      accessibilityLabel={BAR_ORDER.filter((status) => n[status] > 0).map((status) => `${n[status]} ${SPEC_STATUS_LABEL[status].toLowerCase()}`).join(", ")}
-      style={{ flexDirection: "row", height: 5, borderRadius: 3, overflow: "hidden", backgroundColor: c.surface2, width, flex: width ? undefined : 1 }}
-    >
-      {total === 0 ? null : <View style={{ flex: finished, borderRadius: 3, backgroundColor: c.foregroundMuted }} />}
-      {total === 0 ? null : <View style={{ flex: total - finished }} />}
-    </View>
-  );
+  return <SvgBox svg={ringSvg(tint(c.foreground, 0.16), c.foregroundMuted, total ? done / total : 0, size)} width={size} height={size} color={c.foreground} />;
 }
 
-/** Why a spec needs you, as a shape: a speech bubble with its count, or a tick to approve. */
-function Reason({ theme, spec }: { theme: PluginTheme; spec: SpecEntry }) {
+/** One square per spec in a module: filled when finished, blue while an agent builds it. */
+function Squares({ theme, specs }: { theme: PluginTheme; specs: readonly SpecEntry[] }) {
   const c = theme.colors;
-  if (spec.stage) return null;
-  if (spec.questionCount > 0) {
-    return (
-      <View accessible accessibilityLabel={`${spec.questionCount} open questions`} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-        <LineIcon name="message-square" size={12} color={c.foreground} />
-        <Text style={{ color: c.foreground, fontSize: FONT.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{spec.questionCount}</Text>
-      </View>
-    );
-  }
-  if (spec.status === "review") {
-    return (
-      <View accessible accessibilityLabel="Ready for you to approve">
-        <LineIcon name="check" size={13} color={c.foreground} />
-      </View>
-    );
-  }
-  return null;
+  const shown = specs.slice(0, 8);
+  return (
+    <View style={{ flexDirection: "row", gap: 2 }}>
+      {shown.map((spec) => {
+        const done = isClosed(spec.status);
+        const building = !done && (spec.stage === "running" || spec.stage === "queued" || spec.stage === "review" || spec.stage === "pr");
+        return <View key={spec.key} style={{ width: 7, height: 7, borderRadius: 2, backgroundColor: done ? c.foregroundMuted : building ? c.accent : "transparent", borderWidth: done || building ? 0 : 1, borderColor: tint(c.foreground, 0.25) }} />;
+      })}
+      {specs.length > shown.length ? <Text style={{ color: c.foregroundMuted, fontSize: 10, marginLeft: 1 }}>+</Text> : null}
+    </View>
+  );
 }
 
 function Section({ theme, title, count }: { theme: PluginTheme; title: string; count?: number }) {
@@ -64,6 +46,24 @@ function Section({ theme, title, count }: { theme: PluginTheme; title: string; c
       {count !== undefined ? <Text style={{ marginLeft: "auto", color: c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
     </View>
   );
+}
+
+/** The one leading shape of a row: bubble = questions, check = approve, triangle = problem. */
+function shapeFor(theme: PluginTheme, spec: SpecEntry) {
+  const c = theme.colors;
+  switch (rowShape(spec)) {
+    case "warn":
+      return <Warn theme={theme} size={14} />;
+    case "held":
+    case "stage":
+      return <StageGlyph theme={theme} stage={spec.stage!} size={14} />;
+    case "questions":
+      return <LineIcon name="message-square" size={13} color={c.foreground} />;
+    case "approve":
+      return <LineIcon name="check" size={14} color={c.statusSuccess} />;
+    default:
+      return <SpecGlyph theme={theme} status={spec.status} size={14} />;
+  }
 }
 
 function SpecRow({ theme, item, selected, onPress, now, indent = 0, showProject = true }: { theme: PluginTheme; item: NavItem; selected: boolean; onPress: () => void; now: number; indent?: number; showProject?: boolean }) {
@@ -89,22 +89,21 @@ function SpecRow({ theme, item, selected, onPress, now, indent = 0, showProject 
         backgroundColor: selected ? c.surface2 : hovered ? tint(c.foreground, 0.04) : "transparent",
       })}
     >
-      {spec.problems.length > 0 ? <Warn theme={theme} size={14} /> : spec.stage ? <StageGlyph theme={theme} stage={spec.stage} size={14} /> : <SpecGlyph theme={theme} status={spec.status} size={14} />}
+      <View style={{ width: 16, alignItems: "center" }}>{shapeFor(theme, spec)}</View>
       {showProject ? <ProjectDot name={project.name} /> : null}
       <Text style={{ color: c.foregroundMuted, fontSize: 12, fontFamily: MONO }}>{spec.num}</Text>
       <Text style={{ flex: 1, color: isClosed(spec.status) ? c.foregroundMuted : c.foreground, fontSize: FONT.body, fontWeight: selected ? "600" : "500" }} numberOfLines={1}>
         {spec.title}
       </Text>
-      {right ? <Text style={{ color: spec.stage === "needs" ? c.statusDanger : c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{right}</Text> : null}
       {spec.elsewhere.length > 0 ? <WorktreeMark count={spec.elsewhere.length} /> : null}
-      {questions || spec.status === "review" ? <Reason theme={theme} spec={spec} /> : null}
+      {right ? <Text style={{ color: spec.stage === "needs" ? c.statusDanger : c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{right}</Text> : null}
+      {!right && questions ? <Text accessibilityLabel={`${questions} open questions`} style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{questions}</Text> : null}
     </Pressable>
   );
 }
 
 function ModuleRow({ theme, module, open, onPress }: { theme: PluginTheme; module: Module; open: boolean; onPress: () => void }) {
   const c = theme.colors;
-  const pct = module.specs.length ? Math.round((module.closed / module.specs.length) * 100) : 0;
   return (
     <Pressable
       accessibilityRole="button"
@@ -114,11 +113,11 @@ function ModuleRow({ theme, module, open, onPress }: { theme: PluginTheme; modul
       style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 8, height: 30, marginHorizontal: 6, paddingLeft: 26, paddingRight: 8, borderRadius: 8, backgroundColor: hovered ? tint(c.foreground, 0.04) : "transparent" })}
     >
       <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: module.attention ? c.statusDanger : module.finished ? c.statusSuccess : c.foregroundMuted }} />
-      <Text style={{ color: c.foreground, fontSize: FONT.body, width: 92 }} numberOfLines={1}>
+      <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.body }} numberOfLines={1}>
         Module {module.scope}
       </Text>
-      <Bar theme={theme} specs={module.specs} />
-      <Text style={{ color: c.foregroundMuted, fontSize: 11.5, width: 34, textAlign: "right", fontVariant: ["tabular-nums"] }}>{pct}%</Text>
+      <Squares theme={theme} specs={module.specs} />
+      <Text style={{ color: c.foregroundMuted, fontSize: 11.5, minWidth: 28, textAlign: "right", fontVariant: ["tabular-nums"] }}>{module.closed}/{module.specs.length}</Text>
     </Pressable>
   );
 }
@@ -154,6 +153,8 @@ export function SpecNav({
   const [closedProjects, setClosedProjects] = useState<Set<string>>(() => new Set());
   const [openModules, setOpenModules] = useState<Set<string>>(() => new Set());
   const [showFinished, setShowFinished] = useState<Set<string>>(() => new Set());
+  const [list, setList] = useState<"needs" | "working">("needs");
+  const [moreOpen, setMoreOpen] = useState<Set<string>>(() => new Set());
   const toggle = (set: Set<string>, key: string) => {
     const next = new Set(set);
     if (next.has(key)) next.delete(key);
@@ -202,23 +203,43 @@ export function SpecNav({
           </>
         ) : (
           <>
-            {needs.length > 0 ? (
-              <>
-                <Section theme={theme} title="Needs you" count={needs.length} />
-                {needs.map((item) => (
-                  <SpecRow key={item.spec.key} theme={theme} item={item} selected={selected === item.spec.key} onPress={() => onSelect(item.spec.key)} now={now} />
-                ))}
-              </>
+            {needs.length + busy.length > 0 ? (
+              <View accessibilityRole="tablist" style={{ flexDirection: "row", gap: 2, marginHorizontal: 10, marginTop: 12, marginBottom: 4, padding: 3, borderRadius: 9, backgroundColor: c.surface2 }}>
+                {(["needs", "working"] as const).map((tab) => {
+                  const on = list === tab;
+                  const n = tab === "needs" ? needs.length : busy.length;
+                  return (
+                    <Pressable key={tab} accessibilityRole="tab" accessibilityState={{ selected: on }} accessibilityLabel={`${tab === "needs" ? "Needs you" : "Working"}, ${n}`} onPress={() => setList(tab)} style={{ flex: 1, height: 26, borderRadius: 7, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: on ? c.surface0 : "transparent" }}>
+                      <Text style={{ color: on ? c.foreground : c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{tab === "needs" ? "Needs you" : "Working"}</Text>
+                      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{n}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
             ) : null}
-            {busy.length > 0 ? (
-              <>
-                <Section theme={theme} title="Working" count={busy.length} />
-                {busy.slice(0, 12).map((item) => (
-                  <SpecRow key={item.spec.key} theme={theme} item={item} selected={selected === item.spec.key} onPress={() => onSelect(item.spec.key)} now={now} />
-                ))}
-                {busy.length > 12 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, paddingHorizontal: 14, paddingTop: 4 }}>{busy.length - 12} more in their projects below</Text> : null}
-              </>
-            ) : null}
+            {list === "needs" && needs.length === 0 && busy.length > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, paddingHorizontal: 14, paddingVertical: 6 }}>Nothing waits on you.</Text> : null}
+            {list === "working" && busy.length === 0 && needs.length > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, paddingHorizontal: 14, paddingVertical: 6 }}>No agent is building a spec.</Text> : null}
+            {byProject(list === "needs" ? needs : busy).map((group) => {
+              const all = moreOpen.has(group.project.id);
+              const rows = all ? group.items : group.items.slice(0, 3);
+              return (
+                <View key={group.project.id} style={{ paddingTop: 6 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 14, height: 24 }}>
+                    <ProjectTag name={group.project.name} size={15} />
+                    <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }} numberOfLines={1}>{group.project.name}</Text>
+                    <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{group.items.length}</Text>
+                  </View>
+                  {rows.map((item) => (
+                    <SpecRow key={item.spec.key} theme={theme} item={item} selected={selected === item.spec.key} onPress={() => onSelect(item.spec.key)} now={now} showProject={false} />
+                  ))}
+                  {group.items.length > 3 ? (
+                    <Pressable accessibilityRole="button" accessibilityState={{ expanded: all }} onPress={() => setMoreOpen((prev) => toggle(prev, group.project.id))} style={{ paddingLeft: 38, height: 24, justifyContent: "center" }}>
+                      <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{all ? "Show fewer" : `+ ${group.items.length - 3} more`}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              );
+            })}
             <Section theme={theme} title="Projects" />
             {listed.map((project) => {
               const auto = (project.id === selectedProject || project.id === here) && !closedProjects.has(project.id);
@@ -242,7 +263,7 @@ export function SpecNav({
                         setClosedProjects((prev) => { const next = new Set(prev); next.delete(project.id); return next; });
                       }
                     }}
-                    style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ marginHorizontal: 6, paddingHorizontal: 8, paddingVertical: 8, gap: 7, borderRadius: 8, backgroundColor: hovered ? tint(c.foreground, 0.04) : "transparent" })}
+                    style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ marginHorizontal: 6, paddingHorizontal: 8, paddingVertical: 7, borderRadius: 8, backgroundColor: hovered ? tint(c.foreground, 0.04) : "transparent" })}
                   >
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
                       <ProjectTag name={project.name} />
@@ -255,15 +276,11 @@ export function SpecNav({
                           <Text style={{ color: c.accent, fontSize: 11, fontWeight: "700" }}>here</Text>
                         </View>
                       ) : null}
+                      {project.specs.length > 0 ? <Ring theme={theme} done={closed} total={project.specs.length} /> : null}
                       <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>
-                        {project.folder ? `${closed} of ${project.specs.length}` : "no specs"}
+                        {project.folder ? `${closed}/${project.specs.length}` : "no specs"}
                       </Text>
                     </View>
-                    {project.specs.length > 0 ? (
-                      <View style={{ flexDirection: "row" }}>
-                        <Bar theme={theme} specs={project.specs} />
-                      </View>
-                    ) : null}
                   </Pressable>
                   {open ? <CheckoutPicker theme={theme} project={project} /> : null}
                   {open && project.error ? <Text style={{ color: c.statusDanger, fontSize: FONT.meta, paddingHorizontal: 20 }}>{project.error}</Text> : null}

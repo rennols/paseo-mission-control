@@ -167,3 +167,18 @@ export function mapEdgesSvg(
   }
   return doc(Math.max(1, width), Math.max(1, height), body);
 }
+
+/** A progress ring: the share finished, drawn clockwise from the top over a faint full circle. */
+export function ringSvg(track: string, fill: string, share: number, size: number): string {
+  const r = size / 2 - 1.75;
+  const c = size / 2;
+  const part = Math.max(0, Math.min(1, share));
+  const circle = `<circle cx="${n(c)}" cy="${n(c)}" r="${n(r)}" fill="none" stroke="${track}" stroke-width="2.5"/>`;
+  if (part <= 0) return doc(size, size, circle);
+  if (part >= 1) return doc(size, size, `<circle cx="${n(c)}" cy="${n(c)}" r="${n(r)}" fill="none" stroke="${fill}" stroke-width="2.5"/>`);
+  const angle = part * 2 * Math.PI;
+  const x = c + r * Math.sin(angle);
+  const y = c - r * Math.cos(angle);
+  const arc = `<path d="M ${n(c)} ${n(c - r)} A ${n(r)} ${n(r)} 0 ${part > 0.5 ? 1 : 0} 1 ${n(x)} ${n(y)}" fill="none" stroke="${fill}" stroke-width="2.5" stroke-linecap="round"/>`;
+  return doc(size, size, circle + arc);
+}

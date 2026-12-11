@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { byLastUsed, counts, firstSpec, hereFirst, modules, needsYou, search, working } from "../client/spec-nav-model";
+import { byLastUsed, byProject, counts, rowShape, firstSpec, hereFirst, modules, needsYou, search, working } from "../client/spec-nav-model";
 import type { SpecEntry, SpecProject } from "../shared/specs";
 
 function spec(file: string, extra: Partial<SpecEntry> = {}): SpecEntry {
@@ -30,6 +30,14 @@ describe("spec navigator", () => {
     expect(needsYou(projects).map((item) => item.spec.num)).toEqual(["1202", "1205"]);
     expect(working(projects).map((item) => item.spec.num)).toEqual(["1201", "1203"]);
     expect(firstSpec(projects)).toBe("p:SPEC-1202-d.md");
+  });
+
+  it("adds drafts with open questions, groups by project and gives each row one shape", () => {
+    const asking = [project([...specs, spec("SPEC-1206-q.md", { status: "draft", questionCount: 2 })]), { ...project([spec("SPEC-0101-z.md", { key: "q:z", projectId: "q", status: "review" })]), id: "q", name: "neuro" }];
+    const items = needsYou(asking);
+    expect(items.map((item) => item.spec.num)).toEqual(["1202", "1205", "0101", "1206"]);
+    expect(byProject(items).map((group) => [group.project.name, group.items.length])).toEqual([["blueprint", 3], ["neuro", 1]]);
+    expect(items.map((item) => rowShape(item.spec))).toEqual(["held", "approve", "approve", "questions"]);
   });
 
   it("opens in the project you last worked in, else where you are needed", () => {
