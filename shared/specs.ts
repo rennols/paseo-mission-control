@@ -370,9 +370,12 @@ export type ChatWho = z.output<typeof ChatWhoSchema>;
 
 export const ChatMessageSchema = z.object({
   id: z.string(),
-  role: z.enum(["user", "agent"]),
+  /** "tool": the agent's tool work between two messages, folded into one line. */
+  role: z.enum(["user", "agent", "tool"]),
   text: z.string(),
   at: z.number(),
+  /** For a tool line: what it touched (file names, commands), at most 12. */
+  items: z.array(z.string()).default([]),
 });
 export type ChatMessage = z.output<typeof ChatMessageSchema>;
 
@@ -390,6 +393,14 @@ export const ProposalSchema = z.object({
   removed: z.number().int(),
   /** The file's `editedAt` the diff was taken against: Accept is refused if it changed. */
   editedAt: z.number(),
+  /**
+   * "edit": the agent changed the file itself (your repo's skills do that); Accept keeps it and Undo
+   * puts the copy from before your message back. "text": the agent replied with a new text in a
+   * ```spec block; Accept writes it.
+   */
+  kind: z.enum(["edit", "text"]).default("text"),
+  /** Spec ids whose lines changed, for chips. */
+  ids: z.array(z.string()).default([]),
 });
 export type Proposal = z.output<typeof ProposalSchema>;
 

@@ -119,7 +119,7 @@ describe("proposals", () => {
 
 describe("review state and the spec agent's text", async () => {
   const { applyReviewPatch } = await import("../server/specs/review");
-  const { commentsMessage, firstMessage, foldTimeline, specPreamble } = await import("../server/specs/agent-text");
+  const { commentsMessage, firstMessage, foldTimeline, specContext } = await import("../server/specs/agent-text");
 
   it("un-reads sections when the file changed, and keeps ticks and comments", () => {
     let review = applyReviewPatch(null, { op: "read", section: "goal", on: true, editedAt: 1 }, 10, () => "c1");
@@ -134,14 +134,17 @@ describe("review state and the spec agent's text", async () => {
     expect(applyReviewPatch(review, { op: "reset" }, 13)).toBeNull();
   });
 
-  it("hides the rules in the chat and joins agent chunks", () => {
-    const first = firstMessage(specPreamble({ id: "SPEC-1205", title: "Labels", path: "docs/specs/x.md" }, "blueprint", "/p/docs/specs/x.md"), "Split it");
+  it("hides the spec context in the chat, joins agent chunks and folds tool work into one row", () => {
+    const first = firstMessage(specContext({ id: "SPEC-1205", title: "Labels", path: "docs/specs/x.md" }, "/p/docs/specs/x.md"), "Split it");
     const messages = foldTimeline(
       [
         { item: { type: "user_message", text: first }, timestamp: "2026-12-01T10:00:00Z" },
         { item: { type: "assistant_message", text: "Here ", messageId: "m1" } },
         { item: { type: "assistant_message", text: "you go.", messageId: "m1" } },
-        { item: { type: "tool_call" } },
+        { item: { type: "tool_call", callId: "a", name: "Read", status: "running", detail: { type: "read", filePath: "/p/docs/specs/x.md" } } },
+        { item: { type: "tool_call", callId: "a", name: "Read", status: "completed", detail: { type: "read", filePath: "/p/docs/specs/x.md" } } },
+        { item: { type: "tool_call", callId: "b", name: "Edit", status: "completed", detail: { type: "edit", filePath: "/p/docs/specs/x.md" } } },
+        { item: { type: "tool_call", callId: "c", name: "Edit", status: "completed", detail: { type: "edit", filePath: "/p/docs/CHANGELOG.md" } } },
         { item: { type: "assistant_message", text: "Done." } },
       ],
       5,
@@ -149,9 +152,12 @@ describe("review state and the spec agent's text", async () => {
     expect(messages.map((message) => [message.role, message.text])).toEqual([
       ["user", "Split it"],
       ["agent", "Here you go."],
+      ["tool", "Read 1 file · Edited 2 files"],
       ["agent", "Done."],
     ]);
-    expect(first).toContain("Don't create, edit or delete any file");
+    expect(messages[2]?.items).toEqual(["x.md", "CHANGELOG.md"]);
+    expect(first).toContain("SPEC-1205");
+    expect(first).not.toContain("Don't create, edit or delete any file");
   });
 
   it("writes review comments as one message", () => {

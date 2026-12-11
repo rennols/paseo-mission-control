@@ -4,12 +4,16 @@
  * that task's agent (the build agent); you can chat with either.
  *
  * Touches processes and files on your machine:
- * - Starts one Paseo agent per spec, only when you click Send, Refactor or Send comments. It runs in
- *   the project's own folder (not a worktree) with the first agent profile on this host. Its rules
- *   tell it not to change files and to propose a new spec text instead; Paseo's permission prompts
- *   still apply, and they are answered in Needs you, never here.
- * - Reads the spec file to diff a proposal against it, and writes the file only when you click
- *   Accept (through SpecsService.save, which refuses when the file changed). Never commits.
+ * - Starts one Paseo agent per spec, only when you click Send, Fix, Answer or Send comments. It runs
+ *   in the project folder you read specs from, with the first agent profile on this host. Mission
+ *   Control adds no rules of its own: the agent follows the project's CLAUDE.md, skills and plugins
+ *   (for Ren's projects, the flow plugin), which edit the spec file in place. Paseo's permission
+ *   prompts still apply, and they are answered in Paseo, never here.
+ * - Before your first message after the last Accept or Undo, keeps a copy of the spec and
+ *   docs/CHANGELOG.md in the plugin state. The chat shows the agent's edit as a diff against that copy.
+ *   Accept forgets the copy; Undo writes both files back (only if the spec is still the version the
+ *   diff showed). An older agent that replies with a ```spec block still works: Accept writes it.
+ *   Never commits.
  * Agent text is read with `timeline.refetch` and followed with `timeline.subscribe`.
  */
 import { createHash } from "node:crypto";
@@ -20,7 +24,8 @@ import type { PluginLogger } from "../log";
 import { LOCAL, type Registry } from "../live/registry";
 import type { CatalogService, LaunchConfig } from "../queue/catalog";
 import type { StateStore } from "../state/store";
-import { askPrompt, commentsMessage, firstMessage, foldTimeline, specPreamble } from "./agent-text";
+import { askPrompt, commentsMessage, firstMessage, foldTimeline, specContext } from "./agent-text";
+import { changedIds } from "./linked";
 import { withoutChangeBlock } from "./linked-model";
 import { extractProposal, lineDiff, trimDiff } from "./model";
 import type { ReviewService } from "./review";
@@ -38,7 +43,8 @@ export interface SpecChatService {
   ask(api: PaseoApi, key: string, ask: SpecAsk): Promise<Result>;
   sendComments(api: PaseoApi, key: string): Promise<Result>;
   accept(key: string, proposalId: string, editedAt: number): Promise<Result>;
-  discard(key: string, proposalId: string): Result;
+  /** A text proposal: forget it. An edit: Undo, writing the spec and changelog back. */
+  discard(key: string, proposalId: string): Promise<Result>;
   /** Agents changed (status, permissions): re-push open chats. */
   agentsChanged(): void;
   stop(): void;
@@ -75,6 +81,8 @@ export function createSpecChat(deps: {
   now?: () => number;
   /** After an accepted proposal is written: the file before, after, and the agent's message. */
   onAccepted?: (key: string, before: string, after: string, note: string) => Promise<void>;
+  /** docs/CHANGELOG.md, kept with the spec so Undo can put it back. */
+  changelog?: { read(projectPath: string): Promise<string | null>; restore(projectPath: string, text: string): Promise<Result> };
 }): SpecChatService {
   const { specs, reviews, catalog, registry, store, log } = deps;
   const now = deps.now ?? Date.now;
@@ -129,15 +137,8 @@ export function createSpecChat(deps: {
   }
 
   async function readProposal(channel: Channel): Promise<void> {
-    const last = [...channel.messages].reverse().find((entry) => entry.role === "agent" && extractProposal(entry.text));
-    const found = last ? extractProposal(last.text) : null;
     const spec = specs.find(channel.key)?.spec;
-    if (!found || !spec) {
-      channel.proposal = null;
-      return;
-    }
-    const id = proposalId(found.text);
-    if (store.state.discardedProposals[channel.key] === id) {
+    if (!spec) {
       channel.proposal = null;
       return;
     }
@@ -146,10 +147,56 @@ export function createSpecChat(deps: {
       channel.proposal = null;
       return;
     }
+    // The agent edited the file (the project's skills do): the change since your message.
+    const snapshot = store.state.specSnapshots?.[channel.key];
+    if (snapshot && snapshot.spec !== current.text) {
+      const full = lineDiff(snapshot.spec, current.text);
+      const added = full.filter((line) => line.kind === "add").length;
+      const removed = full.filter((line) => line.kind === "del").length;
+      const ids = changedIds(snapshot.spec, current.text, spec.meta.specId ?? spec.id).map((id) => id.split(" ").pop() ?? id);
+      channel.proposal = { id: proposalId(current.text), note: "", diff: trimDiff(full), added, removed, editedAt: current.editedAt, kind: "edit", ids, text: current.text, raw: "" };
+      return;
+    }
+    const last = [...channel.messages].reverse().find((entry) => entry.role === "agent" && extractProposal(entry.text));
+    const found = last ? extractProposal(last.text) : null;
+    if (!found) {
+      channel.proposal = null;
+      return;
+    }
+    const id = proposalId(found.text);
+    if (store.state.discardedProposals[channel.key] === id) {
+      channel.proposal = null;
+      return;
+    }
     const full = lineDiff(current.text, found.text);
     const added = full.filter((line) => line.kind === "add").length;
     const removed = full.filter((line) => line.kind === "del").length;
-    channel.proposal = added + removed === 0 ? null : { id, note: withoutChangeBlock(found.note), diff: trimDiff(full), added, removed, editedAt: current.editedAt, text: found.text, raw: found.note };
+    const ids = changedIds(current.text, found.text, spec.meta.specId ?? spec.id).map((entry) => entry.split(" ").pop() ?? entry);
+    channel.proposal = added + removed === 0 ? null : { id, note: withoutChangeBlock(found.note), diff: trimDiff(full), added, removed, editedAt: current.editedAt, kind: "text", ids, text: found.text, raw: found.note };
+  }
+
+  /** Keeps the spec and changelog as they are, before a message that may lead to an edit. */
+  async function keepCopy(key: string): Promise<void> {
+    if (store.state.specSnapshots?.[key]) return;
+    const found = specs.find(key);
+    if (!found) return;
+    const current = await specs.read(found.spec.projectId, found.spec.path);
+    if (!current.ok) return;
+    const changelog = deps.changelog ? await deps.changelog.read(found.projectPath).catch(() => null) : null;
+    store.state.specSnapshots ??= {};
+    store.state.specSnapshots[key] = { spec: current.text, changelog, root: found.projectPath, at: now() };
+    store.changed();
+  }
+
+  function forget(key: string) {
+    if (!store.state.specSnapshots?.[key]) return;
+    delete store.state.specSnapshots[key];
+    store.changed();
+  }
+
+  async function settle(key: string) {
+    for (const entry of channels) if (entry.key === key && entry.who === "spec") await readProposal(entry);
+    for (const entry of channels) if (entry.key === key) emit(entry);
   }
 
   function schedule(channel: Channel) {
@@ -191,8 +238,8 @@ export function createSpecChat(deps: {
     const profile = catalogNow.profiles[0];
     if (!profile) throw new Error("No agent profile or ready provider on this host.");
     const config: LaunchConfig = await catalog.launchConfig(api, profile.key);
-    const absolute = path.join(found.projectPath, found.spec.path);
-    const preamble = specPreamble(found.spec, found.projectName, absolute);
+    // Only which file this is about; the project's own rules and skills say how to work on it.
+    const preamble = specContext(found.spec, path.join(found.projectPath, found.spec.path));
     const handle = await api.agents.create({
       cwd: found.projectPath,
       config: config as never,
@@ -208,6 +255,7 @@ export function createSpecChat(deps: {
 
   async function send(api: PaseoApi, key: string, who: ChatWho, text: string): Promise<Result> {
     try {
+      if (who === "spec") await keepCopy(key);
       const agentId = agentFor(key, who);
       if (agentId) {
         // Waits behind a running turn instead of interrupting it (Paseo 0.18.2).
@@ -250,7 +298,10 @@ export function createSpecChat(deps: {
       };
     },
     send,
-    ask: (api, key, ask) => send(api, key, "spec", askPrompt(ask, specs.find(key)?.spec.template ?? false)),
+    ask: (api, key, ask) => {
+      const spec = specs.find(key)?.spec;
+      return send(api, key, "spec", `${spec?.meta.specId ?? spec?.id ?? ""}: ${askPrompt(ask, spec?.template ?? false)}`.replace(/^: /, ""));
+    },
     async sendComments(api, key) {
       const comments = reviews.unsent(key);
       if (comments.length === 0) return { ok: false, message: "No unsent comments." };
@@ -264,13 +315,22 @@ export function createSpecChat(deps: {
     async accept(key, id, editedAt) {
       const channel = [...channels].find((entry) => entry.key === key && entry.who === "spec" && entry.proposal?.id === id);
       const found = specs.find(key);
-      if (!channel?.proposal || !found) return { ok: false, message: "That proposal is gone. Open the chat again." };
+      if (!channel?.proposal || !found) return { ok: false, message: "That change is gone. Open the chat again." };
+      if (channel.proposal.kind === "edit") {
+        // The agent already wrote the file; keeping it is forgetting the copy from before.
+        const current = await specs.read(found.spec.projectId, found.spec.path);
+        if (!current.ok || proposalId(current.text) !== id) return { ok: false, message: "The spec changed again since this diff. Look at the new one." };
+        forget(key);
+        await settle(key);
+        return { ok: true, message: "Kept the agent's edit. Not committed." };
+      }
       const { text: proposed, raw } = channel.proposal;
       const before = await specs.read(found.spec.projectId, found.spec.path);
       const result = await specs.save(found.spec.projectId, found.spec.path, proposed, editedAt);
       if (result.ok) {
         if (deps.onAccepted) await deps.onAccepted(key, before.ok ? before.text : "", proposed, raw);
         store.state.discardedProposals[key] = id;
+        forget(key);
         store.changed();
         for (const entry of channels) if (entry.key === key) {
           entry.proposal = null;
@@ -280,12 +340,33 @@ export function createSpecChat(deps: {
       }
       return result;
     },
-    discard(key, id) {
+    async discard(key, id) {
+      const channel = [...channels].find((entry) => entry.key === key && entry.who === "spec" && entry.proposal?.id === id);
+      const snapshot = store.state.specSnapshots?.[key];
+      const found = specs.find(key);
+      if (channel?.proposal?.kind === "edit" && snapshot && found) {
+        const current = await specs.read(found.spec.projectId, found.spec.path);
+        if (!current.ok || proposalId(current.text) !== id) return { ok: false, message: "The spec changed again since this diff. Look at the new one." };
+        const result = await specs.save(found.spec.projectId, found.spec.path, snapshot.spec, current.editedAt);
+        if (!result.ok) return result;
+        let note = "";
+        if (deps.changelog && snapshot.changelog !== null) {
+          const now2 = await deps.changelog.read(snapshot.root).catch(() => null);
+          if (now2 !== null && now2 !== snapshot.changelog) {
+            const restored = await deps.changelog.restore(snapshot.root, snapshot.changelog);
+            note = restored.ok ? " and docs/CHANGELOG.md" : `. ${restored.message}`;
+          }
+        }
+        forget(key);
+        await settle(key);
+        log.info(FEATURE, "Undid a spec agent edit", { key });
+        return { ok: true, message: `Put back the spec${note} as they were before your message. Not committed.` };
+      }
       store.state.discardedProposals[key] = id;
       store.changed();
-      for (const channel of channels) if (channel.key === key && channel.proposal?.id === id) {
-        channel.proposal = null;
-        emit(channel);
+      for (const entry of channels) if (entry.key === key && entry.proposal?.id === id) {
+        entry.proposal = null;
+        emit(entry);
       }
       return { ok: true, message: "Discarded. The spec is unchanged." };
     },
