@@ -291,9 +291,9 @@ function AcChip({ theme, id, gap, orphan = false, proven = null }: { theme: Plug
 }
 
 const ARROW_W = 34;
-const COL = { accept: 160, calls: 190, ui: 124 } as const;
+const COL = { accept: 200, ui: 140 } as const;
 
-/** Each story read left to right: the story, the criteria that prove it, the calls it makes, how it looks. */
+/** Each story read left to right: the story, the criteria that prove it, how it looks. Calls live in the Contract tab. */
 function TraceView({ theme, spec, linked, compact, narrow }: { theme: PluginTheme; spec: SpecEntry; linked: SpecLinked | null; compact: boolean; narrow: boolean }) {
   const c = theme.colors;
   const rows = traceRows(spec, linked);
@@ -304,15 +304,6 @@ function TraceView({ theme, spec, linked, compact, narrow }: { theme: PluginThem
   const cellStyle = { paddingVertical: 14, borderTopWidth: 1, borderTopColor: c.border, flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 6, alignItems: "center" as const, minHeight: 64 };
   const none = <Text style={{ color: c.border, fontSize: FONT.meta }}>–</Text>;
   const acceptCell = (row: TraceRow) => (row.accept.length > 0 ? row.accept.map((at) => <AcChip key={at} theme={theme} id={acId(at)} gap={gapFor(row, acId(at))} proven={Boolean(spec.acceptProof?.[at])} />) : <IdChip theme={theme} id="no acceptance" tone="warn" />);
-  const opsCell = (row: TraceRow) =>
-    row.ops.length > 0
-      ? row.ops.map((op) => (
-          <View key={`${op.method} ${op.path}`} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Text style={{ color: c.foreground, fontFamily: MONO, fontSize: 10, fontWeight: "700", paddingHorizontal: 5, paddingVertical: 2, borderRadius: 4, backgroundColor: c.surface2 }}>{op.method}</Text>
-            <Mono theme={theme} muted>{op.path}</Mono>
-          </View>
-        ))
-      : none;
   const uiCell = (row: TraceRow) =>
     row.ui.length > 0
       ? row.ui.map((ui) => (
@@ -361,7 +352,6 @@ function TraceView({ theme, spec, linked, compact, narrow }: { theme: PluginThem
             <View style={{ flexDirection: "row", gap: 6 }}>{storyCell(row, 14)}</View>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center", paddingLeft: 52 }}>
               {acceptCell(row)}
-              {row.ops.length > 0 ? opsCell(row) : null}
               {row.ui.length > 0 ? uiCell(row) : null}
             </View>
           </View>
@@ -395,8 +385,6 @@ function TraceView({ theme, spec, linked, compact, narrow }: { theme: PluginThem
         {gapHead}
         {head("square-check", "Proven by", COL.accept)}
         {gapHead}
-        {head("code-xml", "Calls", COL.calls)}
-        {gapHead}
         {head("panels-top-left", "Looks like", COL.ui)}
       </View>
       {rows.map((row) => (
@@ -405,8 +393,6 @@ function TraceView({ theme, spec, linked, compact, narrow }: { theme: PluginThem
           {arrow("a")}
           <View style={{ ...cellStyle, width: COL.accept }}>{acceptCell(row)}</View>
           {arrow("b")}
-          <View style={{ ...cellStyle, width: COL.calls }}>{opsCell(row)}</View>
-          {arrow("c")}
           <View style={{ ...cellStyle, width: COL.ui }}>{uiCell(row)}</View>
         </View>
       ))}
@@ -417,7 +403,7 @@ function TraceView({ theme, spec, linked, compact, narrow }: { theme: PluginThem
             <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>No story</Text>
           </View>
           <View style={{ width: ARROW_W, borderTopWidth: 1, borderTopColor: c.border }} />
-          <View style={{ ...cellStyle, width: COL.accept + COL.calls + COL.ui + ARROW_W * 2 }}>
+          <View style={{ ...cellStyle, width: COL.accept + COL.ui + ARROW_W }}>
             {orphans.map((at) => (
               <AcChip key={at} theme={theme} id={acId(at)} gap={null} orphan />
             ))}
