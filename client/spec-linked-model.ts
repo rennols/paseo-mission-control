@@ -74,7 +74,10 @@ export function orphanAccept(spec: TraceSpec): number[] {
 
 export function contractChanged(linked: SpecLinked | null): boolean {
   const contract = linked?.contract;
-  return Boolean(contract && (contract.commits.length > 0 || contract.uncommitted));
+  if (!contract) return false;
+  // Only a change to what the contract promises (a call, table or error code) counts. When the
+  // approved version could not be read, any edit after approval does.
+  return contract.compared ? contract.changes.length > 0 : contract.commits.length > 0 || contract.uncommitted;
 }
 
 // ---------------------------------------------------------------------------------------------
