@@ -35,7 +35,12 @@ export function WorktreeMark({ count }: { count: number }) {
   );
 }
 
-/** The project's checkout as a pill; pressing it lists the others. Shown only when there are worktrees. */
+/**
+ * Which checkout the specs are read from, as a switch under the project row: [main] [⎇ worktree]
+ * [+N ▾]. The worktree segment is the one you read now, else the one an agent works in. Its blue
+ * dot means an agent is working there; the violet count is how many specs it edited. The menu,
+ * "Read specs from", lists every checkout. Shown only when the project has worktrees.
+ */
 export function CheckoutPicker({ theme, project }: { theme: PluginTheme; project: SpecProject }) {
   const c = theme.colors;
   const set = useRpc(specCheckoutSet);
@@ -44,6 +49,9 @@ export function CheckoutPicker({ theme, project }: { theme: PluginTheme; project
   const [busy, setBusy] = useState(false);
   if (project.checkouts.length < 2) return null;
   const current = project.checkout;
+  const trees = project.checkouts.filter((entry) => entry.path !== null);
+  const featured = trees.find((entry) => entry.path === current.path) ?? trees.find((entry) => entry.status === "running") ?? trees.find((entry) => entry.changed.length > 0) ?? trees[0]!;
+  const rest = trees.length - 1;
   const pick = (path: string | null) => {
     setOpen(false);
     if (path === current.path) return;
@@ -55,32 +63,57 @@ export function CheckoutPicker({ theme, project }: { theme: PluginTheme; project
       .catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)))
       .finally(() => setBusy(false));
   };
+  const segment = (on: boolean, label: string, onPress: () => void, children: ReactNode, grow = false) => (
+    <Pressable
+      accessibilityRole="tab"
+      accessibilityState={{ selected: on, busy }}
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 5, height: 24, paddingHorizontal: 8, borderRadius: 6, flexShrink: grow ? 1 : 0, minWidth: 0, backgroundColor: on ? c.surface0 : hovered ? tint(c.foreground, 0.05) : "transparent", borderWidth: on ? 1 : 0, borderColor: on && current.path ? tint(WORKTREE, 0.5) : c.border })}
+    >
+      {children}
+    </Pressable>
+  );
+  const mainOn = current.path === null;
+  const treeOn = current.path !== null && current.path === featured.path;
   return (
-    <View style={{ zIndex: open ? 40 : 0, marginHorizontal: 6, marginTop: 2, marginBottom: 4 }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open, busy }}
-        accessibilityLabel={`Reading ${current.name}${current.branch ? ` on ${current.branch}` : ""}. Pick another checkout`}
-        onPress={() => setOpen((now) => !now)}
-        style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 7, height: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: current.path ? tint(WORKTREE, 0.55) : c.border, backgroundColor: current.path ? tint(WORKTREE, 0.1) : hovered ? tint(c.foreground, 0.04) : c.surface0, opacity: busy ? 0.6 : 1 })}
-      >
-        <LineIcon name={current.path ? "git-branch" : "folder"} size={13} color={current.path ? WORKTREE : c.foregroundMuted} />
-        <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foreground, fontSize: FONT.meta, fontWeight: "600" }}>
-          {current.path ? current.name : "Main checkout"}
-        </Text>
-        {current.branch ? (
-          <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontFamily: MONO, fontSize: 11 }}>
-            {current.branch}
-          </Text>
-        ) : null}
+    <View style={{ zIndex: open ? 40 : 0, marginLeft: 32, marginRight: 8, marginTop: 1, marginBottom: 5 }}>
+      <View accessibilityRole="tablist" accessibilityLabel="Read specs from" style={{ flexDirection: "row", alignItems: "center", gap: 2, padding: 2, borderRadius: 8, backgroundColor: c.surface2, opacity: busy ? 0.6 : 1 }}>
+        {segment(mainOn, `Main checkout${project.checkouts[0]?.branch ? `, ${project.checkouts[0].branch}` : ""}`, () => pick(null), (
+          <>
+            <LineIcon name="folder" size={12} color={mainOn ? c.foreground : c.foregroundMuted} />
+            <Text style={{ color: mainOn ? c.foreground : c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>main</Text>
+          </>
+        ))}
+        {segment(treeOn, `${featured.name}, ${checkoutDetail(featured)}`, () => pick(featured.path), (
+          <>
+            <LineIcon name="git-branch" size={12} color={WORKTREE} />
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: treeOn ? c.foreground : c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{featured.name}</Text>
+            {featured.status === "running" ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accent }} /> : null}
+            {featured.changed.length > 0 ? (
+              <View style={{ minWidth: 16, height: 16, paddingHorizontal: 4, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: tint(WORKTREE, 0.2) }}>
+                <Text style={{ color: WORKTREE, fontSize: 10.5, fontWeight: "700" }}>{featured.changed.length}</Text>
+              </View>
+            ) : null}
+          </>
+        ), true)}
         <View style={{ flex: 1 }} />
-        <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{project.checkouts.length - 1} worktree{project.checkouts.length === 2 ? "" : "s"}</Text>
-        <LineIcon name={open ? "chevron-up" : "chevron-down"} size={13} color={c.foregroundMuted} />
-      </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          accessibilityLabel={`Read specs from: ${project.checkouts.length} checkouts`}
+          onPress={() => setOpen((now) => !now)}
+          style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 3, height: 24, paddingHorizontal: 6, borderRadius: 6, backgroundColor: hovered ? tint(c.foreground, 0.06) : "transparent" })}
+        >
+          {rest > 0 ? <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>+{rest}</Text> : null}
+          <LineIcon name={open ? "chevron-up" : "chevron-down"} size={12} color={c.foregroundMuted} />
+        </Pressable>
+      </View>
       {open ? (
         <>
           <Pressable accessibilityLabel="Close" onPress={() => setOpen(false)} style={{ position: "fixed" as never, left: 0, top: 0, right: 0, bottom: 0, zIndex: 40 }} />
-          <View accessibilityRole="menu" style={{ position: "absolute", top: 34, left: 0, right: 0, zIndex: 41, padding: 5, borderRadius: 10, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0, shadowColor: "#000", shadowOpacity: 0.22, shadowRadius: 18, shadowOffset: { width: 0, height: 8 } }}>
+          <View accessibilityRole="menu" style={{ position: "absolute", top: 32, left: -26, right: 0, zIndex: 41, padding: 5, borderRadius: 10, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0, shadowColor: "#000", shadowOpacity: 0.22, shadowRadius: 18, shadowOffset: { width: 0, height: 8 } }}>
+            <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600", paddingHorizontal: 9, paddingTop: 5, paddingBottom: 4 }}>Read specs from</Text>
             {project.checkouts.map((entry) => {
               const on = entry.path === current.path;
               return (
@@ -103,6 +136,7 @@ export function CheckoutPicker({ theme, project }: { theme: PluginTheme; project
                       {checkoutDetail(entry)}
                     </Text>
                   </View>
+                  {entry.status === "running" ? <View accessibilityLabel="Agent working" style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: c.accent }} /> : null}
                   {on ? <LineIcon name="check" size={14} color={c.foreground} /> : null}
                 </Pressable>
               );

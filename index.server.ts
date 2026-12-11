@@ -225,7 +225,7 @@ export default function contribute(server: PluginServerContext) {
   // Specs tab chat and review: one agent per spec, your review kept in the state file.
   const reviews = createReviews(store, log);
   const linked = createLinked({ specs, log });
-  const specChat = createSpecChat({ specs, reviews, catalog, registry, store, log, onAccepted: (key, before, after, note) => linked.recordAccepted(key, before, after, note) });
+  const specChat = createSpecChat({ specs, reviews, catalog, registry, store, log, onAccepted: (key, before, after, note) => linked.recordAccepted(key, before, after, note), changelog: { read: (root) => linked.readChangelog(root), restore: (root, text) => linked.restoreChangelog(root, text) } });
   const offRegistryChat = registry.onChange(() => specChat.agentsChanged());
 
   // The SDK arrives with the first hook, RPC or subscription (Paseo 0.17.4 doesn't give it to the

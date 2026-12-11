@@ -65,6 +65,13 @@ export const StateSchema = z.object({
   specCheckouts: z.record(z.string(), z.string()).default({}),
   /** Specs tab: the last proposal you discarded per spec, so it stays hidden. */
   discardedProposals: z.record(z.string(), z.string()).default({}),
+  /**
+   * The spec (and docs/CHANGELOG.md) as they were before you sent the spec agent a message, kept
+   * until you Accept or Undo what it changed. Undo writes them back.
+   */
+  specSnapshots: z
+    .record(z.string(), z.object({ spec: z.string(), changelog: z.string().nullable(), root: z.string(), at: z.number() }))
+    .default({}),
   /** Local counters for the success metrics (PRD: Success metrics). */
   metrics: z
     .object({

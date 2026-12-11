@@ -11,6 +11,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { sectionForId } from "./chat-model";
 import type { ScrollView as NativeScrollView } from "react-native";
 import { Pressable, Text, View } from "react-native";
 import {
@@ -56,7 +57,7 @@ const RAIL_MIN_PANE = 1000;
 const RAIL_WIDTH = 272;
 
 /** Beside the spec on a wide pane: where you are in it. What is left to settle lives in the ribbon. */
-function SpecRail({ theme, items, current, onJump }: { theme: PluginTheme; items: OutlineItem[]; current: string | null; onJump: (key: string) => void }) {
+function SpecRail({ theme, items, current, onJump, files = null }: { theme: PluginTheme; items: OutlineItem[]; current: string | null; onJump: (key: string) => void; files?: ReactNode }) {
   const c = theme.colors;
   const label = { color: c.foregroundMuted, fontSize: 11.5, fontWeight: "600" as const, marginBottom: 4 };
   return (
@@ -82,6 +83,7 @@ function SpecRail({ theme, items, current, onJump }: { theme: PluginTheme; items
           );
         })}
       </View>
+      {files}
     </ScrollView>
   );
 }
@@ -219,6 +221,7 @@ export function SpecPage({
   chat,
   review,
   openWorkspace = null,
+  focus = null,
 }: {
   theme: PluginTheme;
   compact: boolean;
@@ -233,6 +236,8 @@ export function SpecPage({
   review: SpecReview | null;
   /** Shows a Paseo workspace, after a file is opened in it. Null where the app can't navigate. */
   openWorkspace?: ((workspaceId: string) => void) | null;
+  /** A spec id to show, from a chip in the chat; `n` changes on every press. */
+  focus?: { id: string; n: number } | null;
 }) {
   const c = theme.colors;
   const { spec, project } = item;
@@ -253,6 +258,18 @@ export function SpecPage({
   // The reading view's side rail: where each section starts, how far you've scrolled, how wide the pane is.
   const scroller = useRef<NativeScrollView | null>(null);
   const positions = useRef<Record<string, number>>({});
+  // A chip in the chat: show the section that holds that id.
+  useEffect(() => {
+    if (!focus) return;
+    const section = sectionForId(focus.id);
+    if (section === "questions" && spec.questions.length === 0) return;
+    setPart("doc");
+    if (mode !== "read") onMode("read");
+    const id = setTimeout(() => scroller.current?.scrollTo({ y: Math.max(0, (positions.current[section] ?? 0) - 28), animated: true }), 60);
+    return () => clearTimeout(id);
+    // Runs on each press only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.n]);
   const [scrollY, setScrollY] = useState(0);
   const [paneWidth, setPaneWidth] = useState(0);
   useEffect(() => {
@@ -361,7 +378,14 @@ export function SpecPage({
   // The stage dots open the status menu; who approved it, and when, is said there.
   const stage = (
     <View style={{ zIndex: 21 }}>
-      <StageLine theme={theme} status={spec.status} compact onPress={() => setMenu(menu === "status" ? null : "status")} />
+      {spec.status === "done" ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="Done. Change the status" onPress={() => setMenu(menu === "status" ? null : "status")} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 5, height: 26, paddingHorizontal: 10, borderRadius: 13, backgroundColor: tint(c.statusSuccess, hovered ? 0.24 : 0.16) })}>
+          <LineIcon name="check" size={13} color={c.statusSuccess} />
+          <Text style={{ color: c.statusSuccess, fontSize: FONT.body, fontWeight: "700" }}>Done</Text>
+        </Pressable>
+      ) : (
+        <StageLine theme={theme} status={spec.status} compact onPress={() => setMenu(menu === "status" ? null : "status")} />
+      )}
       {menu === "status" ? (
         <View style={{ position: "absolute", top: 34, left: compact ? 0 : undefined, right: compact ? undefined : 0, zIndex: 21, minWidth: 240, padding: 6, borderRadius: 10, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0, shadowColor: "#000", shadowOpacity: 0.18, shadowRadius: 18, shadowOffset: { width: 0, height: 8 } }}>
           {SPEC_STATUSES.map((status) => (
@@ -417,10 +441,12 @@ export function SpecPage({
     </>
   );
 
-  const files = <SpecFiles theme={theme} meta={meta} open={{ workspaceId: linked?.workspaceId ?? null, openWorkspace }} showDesignSystem={spec.surfaces.length > 0} />;
+  const fileOpen = { workspaceId: linked?.workspaceId ?? null, openWorkspace };
+  const files = <SpecFiles theme={theme} meta={meta} open={fileOpen} showDesignSystem={spec.surfaces.length > 0} variant="menu" />;
+  const filesBox = <SpecFiles theme={theme} meta={meta} open={fileOpen} showDesignSystem={spec.surfaces.length > 0} variant="box" />;
 
   const header = (
-    <View style={{ paddingHorizontal: pad, paddingTop: compact ? 10 : 18, gap: compact ? 6 : 8, zIndex: 10 }}>
+    <View style={{ paddingHorizontal: pad, paddingTop: compact ? 10 : 18, gap: compact ? 6 : 8, zIndex: 10, backgroundColor: c.surface0, ...(mode === "read" && part === "doc" && scrollY > 4 ? { shadowColor: "#000", shadowOpacity: 0.22, shadowRadius: 12, shadowOffset: { width: 0, height: 6 } } : {}) }}>
       {compact ? (
         <>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, zIndex: 30 }}>
@@ -539,10 +565,10 @@ export function SpecPage({
         </ScrollView>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", paddingHorizontal: pad, paddingVertical: 12, borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.surface1 }}>
           <Text style={{ flex: 1, minWidth: 160, color: c.foreground, fontSize: FONT.body }}>
-            <Text style={{ color: c.statusSuccess, fontWeight: "700" }}>+{proposal.added}</Text>  <Text style={{ color: c.statusDanger, fontWeight: "700" }}>−{proposal.removed}</Text>  Nothing is saved until you accept.
+            <Text style={{ color: c.statusSuccess, fontWeight: "700" }}>+{proposal.added}</Text>  <Text style={{ color: c.statusDanger, fontWeight: "700" }}>−{proposal.removed}</Text>  {proposal.kind === "edit" ? "Your skill already edited the file. Undo puts it back." : "Nothing is saved until you accept."}
           </Text>
-          <TextButton theme={theme} icon="x" label="Discard" disabled={busy !== null} onPress={() => void run("discard", () => discard({ key: spec.key, proposalId: proposal.id })).then((ok) => ok && onMode("read"))} />
-          <TextButton theme={theme} strong icon="check" label="Accept and write to spec" disabled={busy !== null} onPress={() => void run("accept", () => accept({ key: spec.key, proposalId: proposal.id, editedAt: proposal.editedAt })).then((ok) => ok && onMode("read"))} />
+          <TextButton theme={theme} icon={proposal.kind === "edit" ? "undo-2" : "x"} label={proposal.kind === "edit" ? "Undo" : "Discard"} disabled={busy !== null} onPress={() => void run("discard", () => discard({ key: spec.key, proposalId: proposal.id })).then((ok) => ok && onMode("read"))} />
+          <TextButton theme={theme} strong icon="check" label={proposal.kind === "edit" ? "Accept" : "Accept and write to spec"} disabled={busy !== null} onPress={() => void run("accept", () => accept({ key: spec.key, proposalId: proposal.id, editedAt: proposal.editedAt })).then((ok) => ok && onMode("read"))} />
         </View>
       </View>
     );
@@ -570,7 +596,7 @@ export function SpecPage({
       positions.current[key] = y;
     };
     const items = outline(spec, { scope: scope?.title ?? null, data: data?.title ?? null, risks: risks?.title ?? null });
-    const jump = (key: string) => scroller.current?.scrollTo({ y: Math.max(0, (positions.current[key] ?? 0) - 12), animated: true });
+    const jump = (key: string) => scroller.current?.scrollTo({ y: Math.max(0, (positions.current[key] ?? 0) - 28), animated: true });
     // Wide panes get a rail right beside the spec; the column keeps a readable width from the left edge.
     const rail = !compact && paneWidth >= RAIL_MIN_PANE;
     const reading = (
@@ -747,7 +773,7 @@ export function SpecPage({
       </ScrollView>
     );
     body = (
-      <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }} onLayout={(event) => setPaneWidth(event.nativeEvent.layout.width)}>
+      <View style={{ flex: 1, minHeight: 0, flexDirection: "row", justifyContent: rail ? "center" : "flex-start" }} onLayout={(event) => setPaneWidth(event.nativeEvent.layout.width)}>
         {reading}
         {rail ? (
           <SpecRail
@@ -755,6 +781,7 @@ export function SpecPage({
             items={items}
             current={currentSection(positions.current, items.map((item) => item.key), scrollY)}
             onJump={jump}
+            files={filesBox}
           />
         ) : null}
       </View>

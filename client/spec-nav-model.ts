@@ -14,20 +14,45 @@ const WORKING_STAGES = new Set(["running", "review", "pr", "queued"]);
 
 /**
  * Waiting on you: the task building it is held (failed checks, a question, or stuck), then specs
- * in review that no task is building, which only you can read and approve.
+ * in review that no task is building, which only you can read and approve, then drafts with open
+ * questions only you can answer.
  */
 export function needsYou(projects: readonly SpecProject[]): NavItem[] {
   const held: NavItem[] = [];
   const reading: NavItem[] = [];
+  const asking: NavItem[] = [];
   for (const project of projects) {
     for (const spec of project.specs) {
       if (spec.stage === "needs") held.push({ spec, project });
       else if (!spec.stage && spec.status === "review") reading.push({ spec, project });
+      else if (!spec.stage && spec.status === "draft" && spec.questionCount > 0) asking.push({ spec, project });
     }
   }
   held.sort((a, b) => (a.spec.stageSince ?? 0) - (b.spec.stageSince ?? 0));
   reading.sort((a, b) => b.spec.editedAt - a.spec.editedAt);
-  return [...held, ...reading];
+  asking.sort((a, b) => b.spec.editedAt - a.spec.editedAt);
+  return [...held, ...reading, ...asking];
+}
+
+/** Items grouped by project, in the order each project first appears. */
+export function byProject(items: readonly NavItem[]): { project: SpecProject; items: NavItem[] }[] {
+  const out = new Map<string, { project: SpecProject; items: NavItem[] }>();
+  for (const item of items) {
+    const group = out.get(item.project.id) ?? { project: item.project, items: [] };
+    group.items.push(item);
+    out.set(item.project.id, group);
+  }
+  return [...out.values()];
+}
+
+/** Why a spec is on a list, as one shape: held, questions, approve, building, or its status. */
+export function rowShape(spec: SpecEntry): "warn" | "held" | "questions" | "approve" | "stage" | "status" {
+  if (spec.problems.length > 0) return "warn";
+  if (spec.stage === "needs") return "held";
+  if (spec.stage) return "stage";
+  if (spec.questionCount > 0 && !isClosed(spec.status)) return "questions";
+  if (spec.status === "review") return "approve";
+  return "status";
 }
 
 /** Being built: queued, running, in review or in a PR. Running first, then by how long. */

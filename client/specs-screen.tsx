@@ -101,6 +101,7 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
   // On a desk the chat folds to a strip of agents; it opens when you press one or when the agent
   // has something for you (a proposal to read or a permission waiting).
   const [chatOpen, setChatOpen] = useState(false);
+  const [focus, setFocus] = useState<{ id: string; n: number } | null>(null);
 
   const projects = snapshot?.projects ?? [];
   const byKey = useMemo(() => new Map<string, Item>(projects.flatMap((project) => project.specs.map((spec) => [spec.key, { spec, project }] as const))), [projects]);
@@ -177,6 +178,7 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
         chat={chat}
         review={reviews[current.spec.key] ?? null}
         openWorkspace={navigation && typeof navigation.openWorkspace === "function" ? (workspaceId: string) => navigation.openWorkspace({ workspaceId }) : null}
+        focus={focus}
       />
     ) : null;
   const chatPanel =
@@ -190,6 +192,10 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
         openAgent={openAgent}
         onReviewProposal={() => {
           setMode("changes");
+          setPhoneTab("spec");
+        }}
+        onId={(id) => {
+          setFocus((prev) => ({ id, n: (prev?.n ?? 0) + 1 }));
           setPhoneTab("spec");
         }}
         onClose={compact ? null : () => setChatOpen(false)}

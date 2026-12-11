@@ -52,6 +52,10 @@ export interface LinkedService {
   decide(key: string, at: number, heading: string, decision: GapDecision, editedAt: number): Promise<Result>;
   /** After you accept a spec agent change: one CHANGELOG.md entry. Failures are logged, never thrown. */
   recordAccepted(key: string, before: string, after: string, note: string): Promise<void>;
+  /** docs/CHANGELOG.md of a project folder, or null when there is none (or it is over 512 KB). */
+  readChangelog(projectPath: string): Promise<string | null>;
+  /** Writes docs/CHANGELOG.md back to an earlier text (Undo of a spec agent edit). Inside the project only. */
+  restoreChangelog(projectPath: string, text: string): Promise<Result>;
 }
 
 function message(error: unknown): string {
@@ -335,6 +339,23 @@ export function createLinked(deps: { specs: SpecsService; log: PluginLogger }): 
       }
     },
 
+    async readChangelog(projectPath) {
+      const at = await resolveIn(projectPath, CHANGELOG_FILE).catch(() => null);
+      if (!at?.exists) return null;
+      return (await readSmall(at.file))?.text ?? null;
+    },
+    async restoreChangelog(projectPath, text) {
+      try {
+        const at = await resolveIn(projectPath, CHANGELOG_FILE);
+        if (!at?.exists) return { ok: false, message: "docs/CHANGELOG.md is gone." };
+        await writeAtomic(at.file, text);
+        log.info("specs", "Restored the changelog", { file: at.file });
+        return { ok: true, message: "" };
+      } catch (error) {
+        log.error("specs", "Could not restore the changelog", error);
+        return { ok: false, message: `Could not write docs/CHANGELOG.md: ${message(error)}` };
+      }
+    },
     async recordAccepted(key, before, after, note) {
       try {
         const found = specs.find(key);

@@ -200,7 +200,9 @@ function OpenableFileChip({ theme, workspaceId, path, icon, label, openWorkspace
  * the link's label for screen readers; on screen the name is enough. Opens in Paseo's file tab
  * where the client can, otherwise it only names the file.
  */
-export function SpecFiles({ theme, meta, open, showDesignSystem }: { theme: PluginTheme; meta: SpecEntry["meta"]; open: FileOpen; showDesignSystem: boolean }) {
+export function SpecFiles({ theme, meta, open, showDesignSystem, variant = "chips" }: { theme: PluginTheme; meta: SpecEntry["meta"]; open: FileOpen; showDesignSystem: boolean; variant?: "chips" | "menu" | "box" }) {
+  const c = theme.colors;
+  const [menu, setMenu] = useState(false);
   const files: { icon: IconName; label: string; path: string }[] = [];
   if (meta.brief) files.push({ icon: "file", label: "Brief", path: meta.brief });
   if (meta.prd) files.push({ icon: "files", label: "PRD", path: meta.prd });
@@ -208,19 +210,48 @@ export function SpecFiles({ theme, meta, open, showDesignSystem }: { theme: Plug
   if (meta.designSystem && showDesignSystem) files.push({ icon: "columns-3", label: "Design system", path: meta.designSystem });
   if (files.length === 0) return null;
   const openable = Boolean(open.workspaceId && open.openWorkspace && typeof useWorkspaceLayout === "function");
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexWrap: "wrap", justifyContent: "flex-end" }}>
-      {files.map((file) =>
-        openable ? (
-          <OpenableFileChip key={file.label} theme={theme} workspaceId={open.workspaceId as string} path={file.path} icon={file.icon} label={file.label} openWorkspace={open.openWorkspace as (workspaceId: string) => void} />
-        ) : (
-          <View key={file.label} accessible accessibilityLabel={`${file.label}: ${file.path}`}>
-            <FileChipBody theme={theme} icon={file.icon} label={file.label} hovered={false} />
-          </View>
-        ),
-      )}
-    </View>
+  const list = files.map((file) =>
+    openable ? (
+      <OpenableFileChip key={file.label} theme={theme} workspaceId={open.workspaceId as string} path={file.path} icon={file.icon} label={file.label} openWorkspace={open.openWorkspace as (workspaceId: string) => void} />
+    ) : (
+      <View key={file.label} accessible accessibilityLabel={`${file.label}: ${file.path}`}>
+        <FileChipBody theme={theme} icon={file.icon} label={file.label} hovered={false} />
+      </View>
+    ),
   );
+  if (variant === "box") {
+    return (
+      <View accessibilityRole="list" accessibilityLabel="Linked files" style={{ paddingVertical: 4, paddingHorizontal: 2, borderRadius: 10, borderWidth: 1, borderColor: c.border }}>
+        {list}
+      </View>
+    );
+  }
+  if (variant === "menu") {
+    return (
+      <View style={{ zIndex: menu ? 40 : 0 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: menu }}
+          accessibilityLabel={`Linked files: ${files.map((file) => file.label).join(", ")}`}
+          onPress={() => setMenu(!menu)}
+          style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: 6, height: 28, paddingHorizontal: 9, borderRadius: 7, backgroundColor: hovered || menu ? tint(c.foreground, 0.06) : "transparent" })}
+        >
+          <LineIcon name="files" size={13} color={c.foregroundMuted} />
+          <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>Linked files</Text>
+          <LineIcon name={menu ? "chevron-up" : "chevron-down"} size={12} color={c.foregroundMuted} />
+        </Pressable>
+        {menu ? (
+          <>
+            <Pressable accessibilityLabel="Close" onPress={() => setMenu(false)} style={{ position: "fixed" as never, left: 0, top: 0, right: 0, bottom: 0, zIndex: 40 }} />
+            <View accessibilityRole="menu" style={{ position: "absolute", top: 32, right: 0, zIndex: 41, minWidth: 190, padding: 5, borderRadius: 10, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0, shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 16, shadowOffset: { width: 0, height: 8 } }}>
+              {list}
+            </View>
+          </>
+        ) : null}
+      </View>
+    );
+  }
+  return <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexWrap: "wrap", justifyContent: "flex-end" }}>{list}</View>;
 }
 
 // ---------------------------------------------------------------------------------------------
