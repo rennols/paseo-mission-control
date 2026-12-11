@@ -38,6 +38,7 @@ import { SpecQuestions } from "./spec-questions";
 import { SpecReviewPage } from "./spec-review";
 import { PartView, SpecDesignViewer, SpecFiles, useLinked, viewerItems } from "./spec-linked";
 import { nextStep, partTabs, settleGroups, settleItems, type Jump, type NextStep, type Part } from "./spec-linked-model";
+import { useWorktreeCompare } from "./checkout-picker";
 import { DecideMark, PartTabs, SettleButton, SettleList, StageLine } from "./spec-header";
 
 export type PageMode = "read" | "questions" | "review" | "changes" | "edit";
@@ -276,6 +277,8 @@ export function SpecPage({
 
 
   const pad = compact ? 14 : 32;
+  // When this spec reads differently in another checkout: a strip naming it, and that version as a diff.
+  const worktree = useWorktreeCompare({ theme, spec, checkout: project.checkout, pad, compact });
   const proposal = chat?.who === "spec" ? chat.proposal : null;
   const moved = spec.status !== spec.fileStatus;
   const meta = spec.meta;
@@ -760,7 +763,8 @@ export function SpecPage({
   return (
     <View style={{ flex: 1, minHeight: 0 }} onLayout={(event) => setPageWidth(event.nativeEvent.layout.width)}>
       {header}
-      {body}
+      {mode === "read" ? worktree.strip : null}
+      {mode === "read" && worktree.diff ? worktree.diff : body}
       {compact && mode === "read" && (showSettle || next) ? (
         <>
           {menu === "settle" ? (

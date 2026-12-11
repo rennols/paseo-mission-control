@@ -61,6 +61,8 @@ export const StateSchema = z.object({
   specAgents: z.record(z.string(), z.string()).default({}),
   /** Specs tab: your manual review of each spec, by spec key. */
   specReviews: z.record(z.string(), SpecReviewSchema).default({}),
+  /** Specs tab: the worktree directory each project's specs are read from; absent means the main checkout. */
+  specCheckouts: z.record(z.string(), z.string()).default({}),
   /** Specs tab: the last proposal you discarded per spec, so it stays hidden. */
   discardedProposals: z.record(z.string(), z.string()).default({}),
   /** Local counters for the success metrics (PRD: Success metrics). */

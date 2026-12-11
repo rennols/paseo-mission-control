@@ -4,7 +4,7 @@
  * Control screen; Office added 2026-11-26, Specs 2026-12-01). The tab labels carry the queued and ready-for-review counts the server pushes on
  * `work.count.watch`. Open on a tab with the screen param `tab` ("live", "specs", "office", "queue" or "inbox").
  */
-import { useSettings, useSubscription, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useActionHandler, useSettings, useSubscription, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { layoutSettings } from "../shared/layout";
@@ -16,11 +16,35 @@ import { LiveScreen } from "./live-screen";
 import { OfficeScreen } from "./office-screen";
 import { FONT, Pill, tint } from "./parts";
 import { QueueScreen } from "./queue-screen";
-import { SpecsScreen } from "./specs-screen";
+import { SpecsScreen, useLastWorkspace } from "./specs-screen";
+
+export const TOGGLE_ACTION = "toggle";
+const hasActions = typeof useActionHandler === "function";
+
+/**
+ * The Mission Control toggle (Mod+Shift+M) while this screen is open: back to the workspace you used
+ * last. Elsewhere the action's own `run` opens this screen.
+ */
+function useToggleBack(props: PluginScreenProps): void {
+  const last = useLastWorkspace(props.host.id);
+  const navigation = props.navigation;
+  if (!hasActions) return;
+  // `hasActions` is fixed for the app's life, so the hook order holds.
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  useActionHandler(
+    TOGGLE_ACTION,
+    () => {
+      if (last && navigation) navigation.openWorkspace({ workspaceId: last.id, serverId: props.host.id });
+      else return { handled: false };
+    },
+    { enabled: Boolean(last && navigation) },
+  );
+}
 
 type Tab = "live" | "specs" | "office" | "queue" | "inbox";
 
 export function MissionControlScreen(props: PluginScreenProps) {
+  useToggleBack(props);
   const layoutState = useSettings(layoutSettings);
   // Until the setting loads, show Specs alone (the default) rather than flash the other tabs.
   const specsOnly = layoutState.status === "ready" ? layoutState.values.specsOnly : true;

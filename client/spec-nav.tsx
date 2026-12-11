@@ -4,6 +4,7 @@
  * them. Only an open project's modules and an open module's specs are drawn, so 1,000 specs stay
  * quick. Finished modules fold into one line.
  */
+import { CheckoutPicker, WorktreeMark } from "./checkout-picker";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
@@ -11,7 +12,7 @@ import { Pressable, TextInput as RNTextInput, Text, View } from "react-native";
 import { SPEC_STAGE_LABEL, SPEC_STATUS_LABEL, isClosed, type SpecEntry, type SpecProject, type SpecStatus } from "../shared/specs";
 import { FONT, LineIcon, MONO, formatElapsed, tint } from "./parts";
 import { ProjectDot, ProjectTag, SpecGlyph, StageGlyph, Warn } from "./spec-parts";
-import { counts, modules, needsYou, search, working, type Module, type NavItem } from "./spec-nav-model";
+import { counts, hereFirst, modules, needsYou, search, working, type Module, type NavItem } from "./spec-nav-model";
 
 const BAR_ORDER: SpecStatus[] = ["done", "implementing", "approved", "review", "draft", "cancelled"];
 
@@ -95,6 +96,7 @@ function SpecRow({ theme, item, selected, onPress, now, indent = 0, showProject 
         {spec.title}
       </Text>
       {right ? <Text style={{ color: spec.stage === "needs" ? c.statusDanger : c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{right}</Text> : null}
+      {spec.elsewhere.length > 0 ? <WorktreeMark count={spec.elsewhere.length} /> : null}
       {questions || spec.status === "review" ? <Reason theme={theme} spec={spec} /> : null}
     </Pressable>
   );
@@ -128,13 +130,17 @@ export function SpecNav({
   onSelect,
   now,
   onShowMap,
+  here = null,
 }: {
   theme: PluginTheme;
   projects: SpecProject[];
   selected: string | null;
   onSelect: (key: string) => void;
   now: number;
-  onShowMap: () => void;
+  /** Null hides the map button (the sidebar view has no room for the map). */
+  onShowMap: (() => void) | null;
+  /** The project of the workspace you are in: listed first, open, and marked. */
+  here?: string | null;
 }) {
   const c = theme.colors;
   const [query, setQuery] = useState("");
@@ -158,7 +164,7 @@ export function SpecNav({
   const needs = useMemo(() => needsYou(projects), [projects]);
   const busy = useMemo(() => working(projects), [projects]);
   const found = useMemo(() => search(projects, query), [projects, query]);
-  const listed = projects.filter((project) => project.specs.length > 0 || project.folder);
+  const listed = hereFirst(projects.filter((project) => project.specs.length > 0 || project.folder), here);
 
   return (
     <View style={{ flex: 1 }}>
@@ -179,9 +185,11 @@ export function SpecNav({
             </Pressable>
           ) : null}
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel="Map of what waits for what" onPress={onShowMap} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: hovered ? tint(c.foreground, 0.06) : "transparent" })}>
-          <LineIcon name="share-2" size={15} color={c.foregroundMuted} />
-        </Pressable>
+        {onShowMap ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Map of what waits for what" onPress={onShowMap} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: hovered ? tint(c.foreground, 0.06) : "transparent" })}>
+            <LineIcon name="share-2" size={15} color={c.foregroundMuted} />
+          </Pressable>
+        ) : null}
       </View>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 18 }}>
         {query.trim() ? (
@@ -213,7 +221,7 @@ export function SpecNav({
             ) : null}
             <Section theme={theme} title="Projects" />
             {listed.map((project) => {
-              const auto = project.id === selectedProject && !closedProjects.has(project.id);
+              const auto = (project.id === selectedProject || project.id === here) && !closedProjects.has(project.id);
               const open = openProjects.has(project.id) || auto;
               const closed = project.specs.filter((spec) => isClosed(spec.status)).length;
               const groups = open ? modules(project.specs) : [];
@@ -228,7 +236,7 @@ export function SpecNav({
                     onPress={() => {
                       if (open) {
                         setOpenProjects((prev) => { const next = new Set(prev); next.delete(project.id); return next; });
-                        if (project.id === selectedProject) setClosedProjects((prev) => new Set(prev).add(project.id));
+                        if (project.id === selectedProject || project.id === here) setClosedProjects((prev) => new Set(prev).add(project.id));
                       } else {
                         setOpenProjects((prev) => new Set(prev).add(project.id));
                         setClosedProjects((prev) => { const next = new Set(prev); next.delete(project.id); return next; });
@@ -241,6 +249,12 @@ export function SpecNav({
                       <Text style={{ flex: 1, color: c.foreground, fontSize: FONT.row, fontWeight: "600" }} numberOfLines={1}>
                         {project.name}
                       </Text>
+                      {project.id === here ? (
+                        <View accessibilityLabel="The project you are in" style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 6, height: 18, borderRadius: 9, backgroundColor: tint(c.accent, 0.14) }}>
+                          <LineIcon name="map-pin" size={10} color={c.accent} />
+                          <Text style={{ color: c.accent, fontSize: 11, fontWeight: "700" }}>here</Text>
+                        </View>
+                      ) : null}
                       <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>
                         {project.folder ? `${closed} of ${project.specs.length}` : "no specs"}
                       </Text>
@@ -251,6 +265,7 @@ export function SpecNav({
                       </View>
                     ) : null}
                   </Pressable>
+                  {open ? <CheckoutPicker theme={theme} project={project} /> : null}
                   {open && project.error ? <Text style={{ color: c.statusDanger, fontSize: FONT.meta, paddingHorizontal: 20 }}>{project.error}</Text> : null}
                   {groups
                     .filter((group) => !group.finished || finishedOpen)
@@ -288,3 +303,4 @@ export function SpecNav({
     </View>
   );
 }
+

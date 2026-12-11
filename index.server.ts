@@ -11,6 +11,8 @@ import {
   specChatWatch,
   specProposalAccept,
   specProposalDiscard,
+  specCheckoutSet,
+  specCompare,
   specRead,
   specApprove,
   specResolveQuestions,
@@ -410,6 +412,11 @@ export default function contribute(server: PluginServerContext) {
     return linked.linked(api, input.key);
   });
   paseo.handle(specDesignFile, async (input) => linked.designFile(input.key, input.path));
+  paseo.handle(specCheckoutSet, async (input, { paseo: api }) => {
+    paseo.capture(api);
+    return specs.setCheckout(api, input.projectId, input.path);
+  });
+  paseo.handle(specCompare, async (input) => specs.compare(input.key, input.path));
   paseo.handle(specGapDecide, async (input) => linked.decide(input.key, input.at, input.heading, input.decision, input.editedAt));
   paseo.handle(specApprove, async (input, { paseo: api }) => {
     paseo.capture(api);

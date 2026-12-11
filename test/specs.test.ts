@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { approveSpec, buildProjectSpecs, isServesLine, parseSpec, resolveQuestions, storyTitle, withStatus, type SpecInput } from "../server/specs/model";
 import { readFrontMatter } from "../server/queue/plan";
 import { createSpecs } from "../server/specs/specs";
+import type { SpecsSnapshot } from "../shared/specs";
 import type { QueueSnapshot } from "../shared/queue";
 
 const BILLING = `---
@@ -196,6 +197,60 @@ describe("specs service files", () => {
     const read = await service.read("p1", "docs/specs/01-a.md");
     expect((await service.save("p1", "docs/specs/01-a.md", "# changed\n", read.editedAt - 5)).ok).toBe(false);
     expect((await service.save("p1", "docs/specs/01-a.md", "# changed\n", read.editedAt)).ok).toBe(true);
+    off();
+    service.stop();
+  });
+
+  it("reads a worktree you pick, and marks specs that read differently elsewhere", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "mc-main-"));
+    const tree = await mkdtemp(path.join(os.tmpdir(), "mc-tree-"));
+    for (const at of [root, tree]) await mkdir(path.join(at, "docs/specs"), { recursive: true });
+    await writeFile(path.join(root, "docs/specs/01-a.md"), "# A\n\nold rule\n");
+    await writeFile(path.join(tree, "docs/specs/01-a.md"), "# A\n\nnew rule\n");
+    await writeFile(path.join(root, "docs/specs/02-b.md"), "# B\n");
+    await writeFile(path.join(tree, "docs/specs/02-b.md"), "# B\n");
+    const project = { id: "p1", name: "shop", path: root };
+    const catalog = { read: async () => ({ projects: [project], profiles: [], error: null }), cached: () => ({ projects: [project], profiles: [], error: null }), project: () => project, launchConfig: async () => ({ provider: "x" }) };
+    const queueSnapshot = () => ({ plans: [], tasks: [] }) as unknown as QueueSnapshot;
+    const store = { state: { inbox: [], trackedPrs: [], specCheckouts: {} }, changed: () => undefined } as never;
+    const noop = () => undefined;
+    const log = { info: noop, warn: noop, error: noop, debug: noop } as never;
+    const paseo = {
+      workspaces: {
+        list: async () => ({
+          entries: [
+            { projectId: "p1", projectRootPath: root, workspaceDirectory: root, workspaceKind: "checkout", name: "main", branch: "develop" },
+            { projectId: "p1", projectRootPath: root, workspaceDirectory: tree, workspaceKind: "worktree", name: "pw", title: "password reset", branch: "feat/pw", status: "running" },
+          ],
+        }),
+      },
+    } as never;
+    const service = createSpecs({ catalog: catalog as never, queueSnapshot, store, hostLabel: () => "here", log });
+    const seen: SpecsSnapshot[] = [];
+    const off = service.addWatcher((snapshot) => seen.push(snapshot));
+    await service.rescan(paseo);
+    let last = seen[seen.length - 1] as SpecsSnapshot;
+    expect(last.projects[0]?.checkout).toEqual({ path: null, name: "Main checkout", branch: "develop" });
+    expect(last.projects[0]?.checkouts.map((entry) => [entry.name, entry.branch, entry.changed])).toEqual([
+      ["Main checkout", "develop", []],
+      ["password reset", "feat/pw", ["docs/specs/01-a.md"]],
+    ]);
+    expect(last.projects[0]?.specs.map((spec) => [spec.file, spec.elsewhere.map((entry) => entry.name)])).toEqual([
+      ["01-a.md", ["password reset"]],
+      ["02-b.md", []],
+    ]);
+    const compared = await service.compare("p1:docs/specs/01-a.md", tree);
+    expect(compared.ok).toBe(true);
+    expect(compared.diff.filter((line) => line.kind !== "same").map((line) => `${line.kind} ${line.text}`)).toEqual(["del old rule", "add new rule"]);
+
+    expect((await service.setCheckout(paseo, "p1", "/not/a/worktree")).ok).toBe(false);
+    expect((await service.setCheckout(paseo, "p1", tree)).ok).toBe(true);
+    last = seen[seen.length - 1] as SpecsSnapshot;
+    expect(last.projects[0]?.checkout.name).toBe("password reset");
+    expect(last.projects[0]?.specs[0]?.elsewhere.map((entry) => entry.name)).toEqual(["Main checkout"]);
+    expect(service.find("p1:docs/specs/01-a.md")?.projectPath).toBe(tree);
+    expect((await service.setCheckout(paseo, "p1", null)).ok).toBe(true);
+    expect(service.find("p1:docs/specs/01-a.md")?.projectPath).toBe(root);
     off();
     service.stop();
   });

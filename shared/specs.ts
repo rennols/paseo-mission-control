@@ -99,9 +99,19 @@ export const SpecHintSchema = z.object({
 });
 export type SpecHint = z.output<typeof SpecHintSchema>;
 
+export const CheckoutRefSchema = z.object({
+  /** Absolute worktree directory; null is the project's main checkout. */
+  path: z.string().nullable(),
+  name: z.string(),
+  branch: z.string().nullable(),
+});
+export type CheckoutRef = z.output<typeof CheckoutRefSchema>;
+
 export const SpecEntrySchema = z.object({
   /** `<projectId>:<path>`. */
   key: z.string(),
+  /** Other checkouts of the project (main or worktrees) where this spec's file reads differently. */
+  elsewhere: z.array(CheckoutRefSchema).default([]),
   projectId: z.string(),
   /** Relative to the project, with forward slashes, e.g. `docs/specs/07-billing.md`. */
   path: z.string(),
@@ -190,6 +200,12 @@ export const SpecProjectSchema = z.object({
   folder: z.string().nullable(),
   specs: z.array(SpecEntrySchema),
   error: z.string().nullable(),
+  /** The checkout the specs are read from. */
+  checkout: CheckoutRefSchema.default({ path: null, name: "Main checkout", branch: null }),
+  /** Every checkout you can read: the main one first, then worktree workspaces. `changed`: spec files that differ from the main checkout. */
+  checkouts: z
+    .array(CheckoutRefSchema.extend({ status: z.enum(["running", "attention", "failed", "done"]).nullable(), changed: z.array(z.string()) }))
+    .default([]),
 });
 export type SpecProject = z.output<typeof SpecProjectSchema>;
 
@@ -437,6 +453,20 @@ export const specProposalAccept = defineRpc({
   name: "specs.proposal.accept",
   input: z.object({ key: z.string(), proposalId: z.string(), editedAt: z.number() }),
   output: Result,
+});
+
+/** Read a project's specs from another checkout (null: the main one). Only checkouts Paseo lists. */
+export const specCheckoutSet = defineRpc({
+  name: "specs.checkout.set",
+  input: z.object({ projectId: z.string(), path: z.string().nullable() }),
+  output: Result,
+});
+
+/** This spec as it reads in another checkout, as a diff from the one shown. */
+export const specCompare = defineRpc({
+  name: "specs.compare",
+  input: z.object({ key: z.string(), path: z.string().nullable() }),
+  output: Result.extend({ diff: z.array(DiffLineSchema), added: z.number(), removed: z.number() }),
 });
 
 export const specProposalDiscard = defineRpc({
