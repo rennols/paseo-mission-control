@@ -8,18 +8,24 @@
  * and again whenever its file changes. Every change is an RPC you click; nothing is sent to an
  * agent or written to a file on its own.
  */
-import { useRpc, useSubscription, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useRpc, useSubscription, useWorkspace, useWorkspaces, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { specDetail, specReviewsWatch, specsWatch, type ChatWho, type SpecEntry, type SpecProject, type SpecReview, type SpecsSnapshot } from "../shared/specs";
 import { FONT, ScreenState } from "./parts";
 import { AgentStrip, SpecChatPanel, useSpecChat } from "./spec-chat";
 import { SpecMap } from "./spec-map";
-import { firstSpec } from "./spec-nav-model";
+import { byLastUsed, firstSpec } from "./spec-nav-model";
 import { SpecNav } from "./spec-nav";
 import { SpecPage, type PageMode } from "./spec-page";
 
 type Item = { spec: SpecEntry; project: SpecProject };
+
+/**
+ * The spec open on each host, kept while the app runs. Paseo unmounts the screen when you go to a
+ * workspace, so without this the Specs tab came back on the first spec of the first project.
+ */
+const openSpec = new Map<string, string>();
 
 /** The open spec in full, reloaded when its file changes. Falls back to the slim copy meanwhile. */
 function useDetail(slim: SpecEntry | null): SpecEntry | null {
@@ -48,6 +54,19 @@ function useDetail(slim: SpecEntry | null): SpecEntry | null {
   return slim;
 }
 
+const hasWorkspaceState = typeof useWorkspaces === "function" && typeof useWorkspace === "function";
+
+/** The project of the workspace you used last on this host (Paseo's own client state), or null. */
+function useLastProject(hostId: string): string | null {
+  if (!hasWorkspaceState) return null;
+  // Fixed for the app's life, so the hooks below run in the same order every render.
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  const refs = useWorkspaces({ hosts: [hostId], where: (workspace) => !workspace.background, orderBy: byLastUsed });
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  const latest = useWorkspace(refs[0] ?? "");
+  return latest?.projectId ?? null;
+}
+
 export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void }) {
   const { theme, layout, host, navigation } = props;
   const c = theme.colors;
@@ -56,7 +75,13 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
   const subscription = useSubscription(specsWatch, {}, setSnapshot);
   const [reviews, setReviews] = useState<Record<string, SpecReview>>({});
   useSubscription(specReviewsWatch, {}, (event) => setReviews(event.reviews));
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelectedState] = useState<string | null>(() => openSpec.get(host.id) ?? null);
+  const setSelected = (key: string | null) => {
+    if (key) openSpec.set(host.id, key);
+    else openSpec.delete(host.id);
+    setSelectedState(key);
+  };
+  const lastProject = useLastProject(host.id);
   const [mode, setMode] = useState<PageMode>("read");
   const [showMap, setShowMap] = useState(false);
   const [phoneTab, setPhoneTab] = useState<"spec" | "chat">("spec");
@@ -80,11 +105,17 @@ export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wants]);
 
-  // A desk opens on the spec that most needs you.
+  // A spec that is gone (renamed, deleted, its project removed) lets go of the selection.
+  useEffect(() => {
+    if (selected && snapshot?.ready && !byKey.has(selected)) setSelected(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, snapshot?.ready, byKey]);
+  // A desk opens on the spec that most needs you, in the project you last worked in.
   useEffect(() => {
     if (compact || selected || projects.length === 0) return;
-    const first = firstSpec(projects);
+    const first = firstSpec(projects, lastProject);
     if (first) setSelected(first);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projects, compact, selected]);
   useEffect(() => {
     setMode("read");
