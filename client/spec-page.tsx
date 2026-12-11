@@ -11,6 +11,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { sectionForId } from "./chat-model";
 import type { ScrollView as NativeScrollView } from "react-native";
 import { Pressable, Text, View } from "react-native";
 import {
@@ -219,6 +220,7 @@ export function SpecPage({
   chat,
   review,
   openWorkspace = null,
+  focus = null,
 }: {
   theme: PluginTheme;
   compact: boolean;
@@ -233,6 +235,8 @@ export function SpecPage({
   review: SpecReview | null;
   /** Shows a Paseo workspace, after a file is opened in it. Null where the app can't navigate. */
   openWorkspace?: ((workspaceId: string) => void) | null;
+  /** A spec id to show, from a chip in the chat; `n` changes on every press. */
+  focus?: { id: string; n: number } | null;
 }) {
   const c = theme.colors;
   const { spec, project } = item;
@@ -253,6 +257,18 @@ export function SpecPage({
   // The reading view's side rail: where each section starts, how far you've scrolled, how wide the pane is.
   const scroller = useRef<NativeScrollView | null>(null);
   const positions = useRef<Record<string, number>>({});
+  // A chip in the chat: show the section that holds that id.
+  useEffect(() => {
+    if (!focus) return;
+    const section = sectionForId(focus.id);
+    if (section === "questions" && spec.questions.length === 0) return;
+    setPart("doc");
+    if (mode !== "read") onMode("read");
+    const id = setTimeout(() => scroller.current?.scrollTo({ y: Math.max(0, (positions.current[section] ?? 0) - 12), animated: true }), 60);
+    return () => clearTimeout(id);
+    // Runs on each press only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.n]);
   const [scrollY, setScrollY] = useState(0);
   const [paneWidth, setPaneWidth] = useState(0);
   useEffect(() => {
@@ -539,10 +555,10 @@ export function SpecPage({
         </ScrollView>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", paddingHorizontal: pad, paddingVertical: 12, borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.surface1 }}>
           <Text style={{ flex: 1, minWidth: 160, color: c.foreground, fontSize: FONT.body }}>
-            <Text style={{ color: c.statusSuccess, fontWeight: "700" }}>+{proposal.added}</Text>  <Text style={{ color: c.statusDanger, fontWeight: "700" }}>−{proposal.removed}</Text>  Nothing is saved until you accept.
+            <Text style={{ color: c.statusSuccess, fontWeight: "700" }}>+{proposal.added}</Text>  <Text style={{ color: c.statusDanger, fontWeight: "700" }}>−{proposal.removed}</Text>  {proposal.kind === "edit" ? "Your skill already edited the file. Undo puts it back." : "Nothing is saved until you accept."}
           </Text>
-          <TextButton theme={theme} icon="x" label="Discard" disabled={busy !== null} onPress={() => void run("discard", () => discard({ key: spec.key, proposalId: proposal.id })).then((ok) => ok && onMode("read"))} />
-          <TextButton theme={theme} strong icon="check" label="Accept and write to spec" disabled={busy !== null} onPress={() => void run("accept", () => accept({ key: spec.key, proposalId: proposal.id, editedAt: proposal.editedAt })).then((ok) => ok && onMode("read"))} />
+          <TextButton theme={theme} icon={proposal.kind === "edit" ? "undo-2" : "x"} label={proposal.kind === "edit" ? "Undo" : "Discard"} disabled={busy !== null} onPress={() => void run("discard", () => discard({ key: spec.key, proposalId: proposal.id })).then((ok) => ok && onMode("read"))} />
+          <TextButton theme={theme} strong icon="check" label={proposal.kind === "edit" ? "Accept" : "Accept and write to spec"} disabled={busy !== null} onPress={() => void run("accept", () => accept({ key: spec.key, proposalId: proposal.id, editedAt: proposal.editedAt })).then((ok) => ok && onMode("read"))} />
         </View>
       </View>
     );
