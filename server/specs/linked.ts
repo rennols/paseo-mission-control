@@ -19,6 +19,10 @@ import type { SpecsService } from "./specs";
 import {
   addChange,
   approvedOn,
+  contractApprovedOn,
+  contractShape,
+  parseFollowLog,
+  shapeChanges,
   designSources,
   inlineMockup,
   designKind,
@@ -207,31 +211,36 @@ export function createLinked(deps: { specs: SpecsService; log: PluginLogger }): 
   async function contractFor(spec: SpecEntry, projectPath: string): Promise<SpecContract | null> {
     const relative = spec.meta.contract;
     if (!relative) return null;
-    const approved = approvedOn(spec.meta.approvedBy);
-    const empty: SpecContract = { path: relative, exists: false, ops: [], sections: [], approvedOn: approved, commits: [], uncommitted: false, error: null };
+    const fromSpec = approvedOn(spec.meta.approvedBy);
+    const empty: SpecContract = { path: relative, exists: false, ops: [], sections: [], approvedOn: fromSpec, commits: [], edits: 0, changes: [], compared: false, uncommitted: false, error: null };
     const where = await resolveIn(projectPath, relative).catch(() => null);
     if (!where) return { ...empty, error: "The contract path leaves the project." };
     if (!where.exists) return empty;
     const read = await readSmall(where.file);
     if (!read) return { ...empty, exists: true, error: "The contract is not a file under 512 KB." };
     const parsed = parseContract(read.text, where.file);
-    const out: SpecContract = { ...empty, exists: true, ops: linkOps(parsed.ops, spec), sections: parsed.sections.slice(0, 40) };
+    // The contract's own `approved:` date wins over the spec's: it is when this file was signed off.
+    const approved = contractApprovedOn(read.text) ?? fromSpec;
+    const out: SpecContract = { ...empty, approvedOn: approved, exists: true, ops: linkOps(parsed.ops, spec), sections: parsed.sections.slice(0, 40) };
     const rel = path.relative(await realpath(projectPath), where.file);
     try {
       out.uncommitted = (await git(projectPath, ["status", "--porcelain=v1", "--", rel])).trim() !== "";
       if (approved) {
-        // Commits after the approval day. Same-day commits are taken as part of what was approved.
+        // Every commit of the file, following renames, with the path it had then (from the repo root).
         // Filtered here, not with --since: git stops walking at the first older commit it meets.
-        const history = await git(projectPath, ["log", "--format=%h%x09%cs%x09%s", "-n", "200", "--", rel]);
-        out.commits = history
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => {
-            const [sha = "", date = "", ...subject] = line.split("\t");
-            return { sha, date, subject: subject.join("\t") };
-          })
-          .filter((commit) => commit.date > approved)
-          .slice(0, 10);
+        const history = parseFollowLog(await git(projectPath, ["log", "--follow", "--name-only", "--format=%x01%h%x09%cs%x09%s", "-n", "200", "--", rel]));
+        // Commits after the approval day. Same-day commits are taken as part of what was approved.
+        const after = history.filter((commit) => commit.date > approved);
+        out.edits = after.length;
+        out.commits = after.slice(0, 10).map(({ sha, date, subject }) => ({ sha, date, subject }));
+        // The file as approved: the last commit on or before the approval day. Only what the contract
+        // promises (calls, tables, error codes) is compared; rewording and notes do not count.
+        const baseline = history.find((commit) => commit.date <= approved);
+        if (baseline && (after.length > 0 || out.uncommitted)) {
+          const before = await git(projectPath, ["show", `${baseline.sha}:${baseline.file}`]);
+          out.changes = shapeChanges(contractShape(before, where.file), contractShape(read.text, where.file)).slice(0, 20);
+          out.compared = true;
+        }
       }
     } catch (error) {
       log.warn("specs", "Could not read the contract's git history", message(error));

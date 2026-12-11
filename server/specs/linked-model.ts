@@ -706,3 +706,68 @@ export function designFor(file: string, surfaces: readonly { id: string; text: s
 export function approvedOn(approvedBy: string | null): string | null {
   return /\b(\d{4}-\d{2}-\d{2})\b/.exec(approvedBy ?? "")?.[1] ?? null;
 }
+
+/** The date in a contract's own front matter (`approved: 2026-11-26`), when it has one. */
+export function contractApprovedOn(text: string): string | null {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
+  return /^approved:\s*["']?(\d{4}-\d{2}-\d{2})/m.exec(front)?.[1] ?? null;
+}
+
+/**
+ * What a contract promises, as labels: its calls (method and route), its tables (the backticked
+ * name of each heading under "Data model") and its error codes (each row of the "Error codes"
+ * table: code and status). Wording, notes, test plans, wiring and ids are left out, so an edit that
+ * only rewords or cross-references does not count as a change.
+ */
+export function contractShape(text: string, file: string): string[] {
+  const out = new Set<string>();
+  for (const op of parseContract(text, file).ops) out.add(`${op.method.toUpperCase()} ${routeKey(op.path).replace(/:/g, "{}")}`);
+  let section = "";
+  let fence = false;
+  for (const raw of text.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(raw)) fence = !fence;
+    if (fence) continue;
+    const h2 = /^##\s+(.+?)\s*$/.exec(raw);
+    if (h2) {
+      section = (h2[1] ?? "").toLowerCase();
+      continue;
+    }
+    if (section.startsWith("data model")) {
+      const table = /^###\s+`([^`]+)`/.exec(raw);
+      if (table) out.add(`table ${table[1]}`);
+    } else if (section.startsWith("error codes")) {
+      const row = /^\|\s*(.+?)\s*\|\s*(\d{3})\s*\|/.exec(raw);
+      if (row) out.add(`error ${(row[1] ?? "").replace(/\s+/g, " ")} ${row[2]}`);
+    }
+  }
+  return [...out].sort();
+}
+
+/** "POST /x added", "table `y` removed", … between two shapes. Empty: same promises. */
+export function shapeChanges(before: readonly string[], after: readonly string[]): string[] {
+  const was = new Set(before);
+  const now = new Set(after);
+  const label = (item: string) => {
+    if (item.startsWith("table ")) return `table ${item.slice(6)}`;
+    if (!item.startsWith("error ")) return item;
+    // "error `UNAVAILABLE` (`ErrX`), `{"database": "unavailable"}` 503" → "error 503 UNAVAILABLE {"database": "unavailable"}"
+    const body = item.slice(6);
+    const status = /(\d{3})$/.exec(body)?.[1] ?? "";
+    const rest = body.slice(0, body.length - status.length).replace(/\([^)]*\)/g, "").replace(/`/g, "").replace(/\s*,\s*/g, " ").replace(/\s+/g, " ").trim();
+    return `error ${status} ${rest}`.trim();
+  };
+  return [...after.filter((item) => !was.has(item)).map((item) => `${label(item)} added`), ...before.filter((item) => !now.has(item)).map((item) => `${label(item)} removed`)];
+}
+
+/** `git log --follow --name-only --format=%x01%h%x09%cs%x09%s`: each commit with the file's path then. */
+export function parseFollowLog(text: string): { sha: string; date: string; subject: string; file: string }[] {
+  return text
+    .split("\x01")
+    .filter((chunk) => chunk.trim())
+    .map((chunk) => {
+      const [head = "", ...rest] = chunk.split("\n");
+      const [sha = "", date = "", ...subject] = head.split("\t");
+      return { sha, date, subject: subject.join("\t"), file: rest.map((line) => line.trim()).find(Boolean) ?? "" };
+    })
+    .filter((commit) => commit.sha && commit.file);
+}

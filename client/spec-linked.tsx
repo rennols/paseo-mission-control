@@ -774,6 +774,11 @@ function ContractView({ theme, spec, linked, open, compact }: { theme: PluginThe
     <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
       <LineIcon name={contract.approvedOn ? "check" : "circle"} size={13} color={c.foregroundMuted} />
       <Text style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>{contract.approvedOn ? `approved ${contract.approvedOn}` : "spec not approved yet"}</Text>
+      {contract.compared && !changed && (contract.edits > 0 || contract.uncommitted) ? (
+        <Text accessibilityLabel={`${contract.edits} edits since approval; calls, tables and error codes unchanged`} style={{ color: c.foregroundMuted, fontSize: FONT.meta }}>
+          · {contract.edits > 0 ? (contract.edits === 1 ? "1 edit since" : `${contract.edits} edits since`) : "edited"}, same calls
+        </Text>
+      ) : null}
     </View>
   );
   const rail = outline.length > 0 ? <ContractOutline theme={theme} rows={outline} path={contract.path} open={open} /> : null;
@@ -802,7 +807,9 @@ function ContractView({ theme, spec, linked, open, compact }: { theme: PluginThe
             <LineIcon name="triangle-alert" size={15} color={c.statusWarning} />
             <Text style={{ color: c.foreground, fontSize: FONT.body, fontWeight: "700" }}>Changed after approval</Text>
             <Text numberOfLines={compact ? 2 : 1} style={{ flex: 1, minWidth: 160, color: c.foregroundMuted, fontSize: FONT.body }}>
-              {[contract.commits.length > 0 ? `${contract.commits.length === 1 ? "1 commit" : `${contract.commits.length} commits`} · last ${contract.commits[0]?.date} · ${contract.commits[0]?.subject}` : null, contract.uncommitted ? "uncommitted edits" : null].filter(Boolean).join(" · ")}
+              {contract.compared
+                ? `${contract.changes.slice(0, 3).join(" · ")}${contract.changes.length > 3 ? ` · ${contract.changes.length - 3} more` : ""}`
+                : [contract.commits.length > 0 ? `${contract.commits.length === 1 ? "1 commit" : `${contract.commits.length} commits`} · last ${contract.commits[0]?.date} · ${contract.commits[0]?.subject}` : null, contract.uncommitted ? "uncommitted edits" : null].filter(Boolean).join(" · ")}
             </Text>
             <TextButton
               theme={theme}
