@@ -35,3 +35,11 @@ describe("spec chat helpers", () => {
     expect(withContext("tighten AC-04", "SPEC-1", "AC-04")).toBe("tighten AC-04");
   });
 });
+
+describe("readableLine", () => {
+  it("reads a table row as cells", async () => {
+    const { readableLine } = await import("../client/chat-model");
+    expect(readableLine("| AC-04 | Ticks within 5 s | FR-03 | e2e |")).toBe("AC-04 · Ticks within 5 s · FR-03 · e2e");
+    expect(readableLine("## **UI-02** Setup")).toBe("UI-02 Setup");
+  });
+});

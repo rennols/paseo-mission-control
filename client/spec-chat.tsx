@@ -8,9 +8,9 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, TextInput as RNTextInput, Text, View } from "react-native";
+import { Pressable, TextInput as RNTextInput, Text, useWindowDimensions, View } from "react-native";
 import { specChatSend, specChatWatch, specProposalAccept, specProposalDiscard, type ChatMessage, type ChatWho, type Proposal, type SpecChat, type SpecEntry } from "../shared/specs";
-import { changedLines, chatBlocks, inlineRuns, settleDraft, withContext } from "./chat-model";
+import { changedLines, chatBlocks, inlineRuns, readableLine, settleDraft, withContext } from "./chat-model";
 import { FONT, LineIcon, MONO, tint } from "./parts";
 import { useLinked } from "./spec-linked";
 import { settleItems, type SettleItem } from "./spec-linked-model";
@@ -142,8 +142,9 @@ function ToolLine({ theme, message }: { theme: PluginTheme; message: ChatMessage
 function SettleBox({ theme, items, specId, onFill, onId }: { theme: PluginTheme; items: SettleItem[]; specId: string; onFill: (text: string, ref: string | null) => void; onId: (id: string) => void }) {
   const c = theme.colors;
   const [open, setOpen] = useState(true);
+  const narrow = useWindowDimensions().width < 500;
   if (items.length === 0) return null;
-  const shown = items.slice(0, 6);
+  const shown = items.slice(0, narrow ? 2 : 4);
   return (
     <View style={{ margin: 12, marginBottom: 0, borderRadius: 10, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, overflow: "hidden" }}>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 11, height: 34, backgroundColor: tint(c.statusWarning, 0.09) }}>
@@ -197,7 +198,7 @@ function ChangeCard({ theme, specKey, proposal, onReview, onId }: { theme: Plugi
         {lines.map((line, n) => (
           <Text key={n} numberOfLines={3} style={{ color: c.foreground, fontSize: 12, lineHeight: 17, paddingHorizontal: 4, borderRadius: 3, backgroundColor: line.kind === "add" ? tint(c.statusSuccess, 0.14) : tint(c.statusDanger, 0.12), textDecorationLine: line.kind === "del" ? "line-through" : "none" }}>
             {line.kind === "add" ? "+ " : "− "}
-            {line.text.trim()}
+            {readableLine(line.text)}
           </Text>
         ))}
         {more > 0 ? (

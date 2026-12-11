@@ -112,3 +112,10 @@ export function sectionForId(id: string): "stories" | "requirements" | "acceptan
   if (prefix === "AC") return "acceptance";
   return "questions";
 }
+
+/** A diff line as words: a table row's cells joined with " · ", Markdown marks dropped. */
+export function readableLine(text: string): string {
+  const line = text.trim();
+  if (/^\|.*\|$/.test(line)) return line.slice(1, -1).split(/(?<!\\)\|/).map((cell) => cell.trim()).filter(Boolean).join(" · ");
+  return line.replace(/^#{1,6}\s+/, "").replace(/\*\*([^*]+)\*\*/g, "$1");
+}
