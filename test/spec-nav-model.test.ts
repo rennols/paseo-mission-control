@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { counts, firstSpec, modules, needsYou, search, working } from "../client/spec-nav-model";
+import { byLastUsed, counts, firstSpec, modules, needsYou, search, working } from "../client/spec-nav-model";
 import type { SpecEntry, SpecProject } from "../shared/specs";
 
 function spec(file: string, extra: Partial<SpecEntry> = {}): SpecEntry {
@@ -30,6 +30,20 @@ describe("spec navigator", () => {
     expect(needsYou(projects).map((item) => item.spec.num)).toEqual(["1202", "1205"]);
     expect(working(projects).map((item) => item.spec.num)).toEqual(["1201", "1203"]);
     expect(firstSpec(projects)).toBe("p:SPEC-1202-d.md");
+  });
+
+  it("opens in the project you last worked in, else where you are needed", () => {
+    const tripwire: SpecProject = { id: "t", name: "tripwire", folder: "docs/specs", error: null, specs: [spec("SPEC-1001-x.md", { key: "t:SPEC-1001-x.md", projectId: "t", status: "done" }), spec("SPEC-2001-y.md", { key: "t:SPEC-2001-y.md", projectId: "t", status: "draft" })] };
+    const both = [project(specs), tripwire];
+    expect(firstSpec(both, "t")).toBe("t:SPEC-2001-y.md");
+    expect(firstSpec(both, "gone")).toBe("p:SPEC-1202-d.md");
+    expect(firstSpec(both, null)).toBe("p:SPEC-1202-d.md");
+    const used = [
+      { name: "old", lastPromptAt: "2026-12-10T08:00:00Z", statusEnteredAt: null, createdAt: null },
+      { name: "new", lastPromptAt: null, statusEnteredAt: "2026-12-10T09:00:00Z", createdAt: null },
+      { name: "none", lastPromptAt: null, statusEnteredAt: null, createdAt: null },
+    ];
+    expect([...used].sort(byLastUsed).map((entry) => entry.name)).toEqual(["new", "old", "none"]);
   });
 
   it("groups modules and folds finished ones", () => {

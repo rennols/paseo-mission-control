@@ -91,11 +91,29 @@ export function search(projects: readonly SpecProject[], query: string, limit = 
 }
 
 /** The spec to show first on a desk: one waiting on you, else one being built, else the first open one. */
-export function firstSpec(projects: readonly SpecProject[]): string | null {
+export function firstSpec(projects: readonly SpecProject[], preferProject: string | null = null): string | null {
+  // The project you were last working in comes first, when it has specs.
+  const preferred = preferProject ? projects.filter((project) => project.id === preferProject && project.specs.length > 0) : [];
+  if (preferred.length > 0 && preferred !== projects) {
+    const found = firstSpec(preferred);
+    if (found) return found;
+  }
   const needs = needsYou(projects)[0];
   if (needs) return needs.spec.key;
   const busy = working(projects)[0];
   if (busy) return busy.spec.key;
   for (const project of projects) for (const spec of project.specs) if (!isClosed(spec.status)) return spec.key;
   return projects.find((project) => project.specs.length > 0)?.specs[0]?.key ?? null;
+}
+
+type Recency = { lastPromptAt: string | null; statusEnteredAt: string | null; createdAt: string | null };
+
+/** When a workspace was last used: its latest prompt, else its latest status change, else its creation. */
+export function lastUsedAt(workspace: Recency): number {
+  return Date.parse(workspace.lastPromptAt ?? workspace.statusEnteredAt ?? workspace.createdAt ?? "") || 0;
+}
+
+/** Most recently used first. */
+export function byLastUsed(a: Recency, b: Recency): number {
+  return lastUsedAt(b) - lastUsedAt(a);
 }
