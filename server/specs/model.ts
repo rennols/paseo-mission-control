@@ -652,6 +652,7 @@ export function buildProjectSpecs(projectId: string, inputs: readonly SpecInput[
     }
     return {
       key: keys[index] as string,
+      elsewhere: [],
       projectId,
       path: input.path,
       file: input.file,

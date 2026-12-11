@@ -1,11 +1,13 @@
 /**
  * The Specs tab's service. Touches files on your machine:
  * - Reads: in every git project Paseo knows on this host, the `.md` files in `docs/specs` (else
- *   `specs`), README.md skipped, at most 200 files and 64 KB of each. It watches those folders
+ *   `specs`), README.md skipped, at most 200 files and 64 KB of each. That is the project's main
+ *   checkout, or the worktree workspace you picked for the project (./checkouts.ts); with worktrees
+ *   around it also reads their spec folders to show where a spec differs. It watches those folders
  *   (fs.watch, not recursive) while the tab is open. It never follows a folder or file outside the
  *   project, also through a symlink.
  * - Writes, only when you click: a status button rewrites the `status:` line of that spec, Save
- *   writes your edited text. Each write goes to a temp file in the same folder, then a rename.
+ *   writes your edited text, in the checkout being read (a worktree when you picked one). Each write goes to a temp file in the same folder, then a rename.
  *   It never runs git: the change stays uncommitted for you to commit.
  * Stages come from the queue (a task queued from the spec) and the Review inbox (its PR).
  */
@@ -14,11 +16,12 @@ import { open, readFile, readdir, realpath, rename, stat, unlink, writeFile } fr
 import path from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import type { QueueSnapshot, StepStatus } from "../../shared/queue";
-import type { QuestionAnswer, SpecEntry, SpecFileStatus, SpecProject, SpecStage, SpecsSnapshot } from "../../shared/specs";
+import type { CheckoutRef, DiffLine, QuestionAnswer, SpecEntry, SpecFileStatus, SpecProject, SpecStage, SpecsSnapshot } from "../../shared/specs";
+import { type ProjectCheckouts, changedFiles, listCheckouts, readSpecFile, readSpecFolder } from "./checkouts";
 import type { PluginLogger as Logger } from "../log";
 import type { CatalogService, Project } from "../queue/catalog";
 import type { StateStore } from "../state/store";
-import { type SpecInput, type SpecWork, approveSpec, buildProjectSpecs, resolveQuestions, slimSpec, withStatus } from "./model";
+import { type SpecInput, type SpecWork, approveSpec, buildProjectSpecs, lineDiff, resolveQuestions, slimSpec, trimDiff, withStatus } from "./model";
 
 export const SPEC_FOLDERS = ["docs/specs", "specs"] as const;
 const MAX_FILES = 1000;
@@ -40,13 +43,22 @@ export interface SpecsService {
   resolve(projectId: string, relative: string, editedAt: number, answers: readonly QuestionAnswer[]): Promise<Result>;
   /** The owner's approval. Refused while a row is open or when the file changed since `editedAt`. */
   approve(projectId: string, relative: string, editedAt: number): Promise<Result>;
-  /** The spec as last read, with its project's folder on disk. */
+  /** The spec as last read, with the folder of the checkout it was read from. */
   find(key: string): { spec: SpecEntry; projectPath: string; projectName: string } | null;
+  /** Read the project's specs from a worktree Paseo lists for it, or from the main checkout (null). */
+  setCheckout(paseo: PaseoApi, projectId: string, checkout: string | null): Promise<Result>;
+  /** The spec as another checkout has it, as a diff from the checkout shown. */
+  compare(key: string, checkout: string | null): Promise<Result & { diff: DiffLine[]; added: number; removed: number }>;
   stop(): void;
 }
 
 interface ProjectFiles {
   project: Project;
+  /** The checkout read: the project root, or a worktree you picked. */
+  readPath: string;
+  checkout: CheckoutRef;
+  /** Each checkout's spec files (name → text): the main one under null. Empty when there are no worktrees. */
+  others: { ref: CheckoutRef & { status: SpecProject["checkouts"][number]["status"] }; files: Map<string, string> | null }[];
   /** Relative folder, or null when the project has none. */
   folder: string | null;
   /** Absolute, resolved. */
@@ -100,10 +112,17 @@ async function findFolder(projectPath: string): Promise<{ folder: string; folder
   return null;
 }
 
-async function readProject(project: Project): Promise<ProjectFiles> {
+const MAIN = "Main checkout";
+
+async function readProject(project: Project, chosen: string | null, info: ProjectCheckouts | null): Promise<ProjectFiles> {
+  const trees = info?.worktrees ?? [];
+  const tree = chosen ? trees.find((entry) => entry.path === chosen) ?? null : null;
+  const readPath = tree ? tree.path : project.path;
+  const checkout: CheckoutRef = tree ? { path: tree.path, name: tree.name, branch: tree.branch } : { path: null, name: MAIN, branch: info?.mainBranch ?? null };
+  const base = { project, readPath, checkout, others: [] as ProjectFiles["others"] };
   try {
-    const found = await findFolder(project.path);
-    if (!found) return { project, folder: null, folderPath: null, inputs: [], error: null };
+    const found = await findFolder(readPath);
+    if (!found) return { ...base, folder: null, folderPath: null, inputs: [], error: null };
     const entries = await readdir(found.folderPath, { withFileTypes: true });
     const names = entries
       .filter((entry) => entry.isFile() && /\.md$/i.test(entry.name) && !/^readme\.md$/i.test(entry.name) && !entry.name.startsWith("."))
@@ -122,9 +141,19 @@ async function readProject(project: Project): Promise<ProjectFiles> {
         }
       }),
     );
-    return { project, ...found, inputs: inputs.filter((input): input is SpecInput => input !== null), error: null };
+    // With worktrees around, read every checkout's spec folder to tell where each spec differs.
+    const others: ProjectFiles["others"] =
+      trees.length === 0
+        ? []
+        : await Promise.all(
+            [{ ref: { path: null, name: MAIN, branch: info?.mainBranch ?? null, status: null }, dir: project.path }, ...trees.map((entry) => ({ ref: { path: entry.path, name: entry.name, branch: entry.branch, status: entry.status }, dir: entry.path }))].map(async (entry) => ({
+              ref: entry.ref,
+              files: await readSpecFolder(entry.dir, found.folder),
+            })),
+          );
+    return { ...base, ...found, others, inputs: inputs.filter((input): input is SpecInput => input !== null), error: null };
   } catch (error) {
-    return { project, folder: null, folderPath: null, inputs: [], error: message(error) };
+    return { ...base, folder: null, folderPath: null, inputs: [], error: message(error) };
   }
 }
 
@@ -163,6 +192,9 @@ export function createSpecs(deps: {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let workTimer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
+  /** Worktrees and main branch per project, as Paseo listed them at the last rescan. */
+  let checkouts = new Map<string, ProjectCheckouts>();
+  const chosen = (projectId: string): string | null => store.state.specCheckouts?.[projectId] ?? null;
 
   /** Stage of the latest task queued from each spec, by `<projectPath>\0<specPath>`. */
   function workIndex(): Map<string, SpecWork> {
@@ -209,9 +241,20 @@ export function createSpecs(deps: {
         specs = buildProjectSpecs(files.project.id, files.inputs, (relative) => work.get(`${files.project.path}\0${relative}`) ?? null);
       } catch (error) {
         log.error("specs", `Could not read the specs of ${files.project.name}`, error);
-        return { id: files.project.id, name: files.project.name, folder: files.folder, specs: [], error: message(error) };
+        return { id: files.project.id, name: files.project.name, folder: files.folder, specs: [], error: message(error), checkout: files.checkout, checkouts: [] };
       }
-      return { id: files.project.id, name: files.project.name, folder: files.folder, specs, error: files.error };
+      const view = files.others.find((entry) => entry.ref.path === files.checkout.path)?.files ?? null;
+      const main = files.others.find((entry) => entry.ref.path === null)?.files ?? null;
+      const list = files.others.map((entry) => ({ path: entry.ref.path, name: entry.ref.name, branch: entry.ref.branch, status: entry.ref.status, changed: main && entry.files && entry.ref.path !== null ? changedFiles(main, entry.files).map((name) => `${files.folder}/${name}`) : [] }));
+      if (view) {
+        specs = specs.map((spec) => ({
+          ...spec,
+          elsewhere: files.others
+            .filter((entry) => entry.ref.path !== files.checkout.path && entry.files && entry.files.has(spec.file) && entry.files.get(spec.file) !== view.get(spec.file))
+            .map((entry) => ({ path: entry.ref.path, name: entry.ref.name, branch: entry.ref.branch })),
+        }));
+      }
+      return { id: files.project.id, name: files.project.name, folder: files.folder, specs, error: files.error, checkout: files.checkout, checkouts: list };
     });
     const next = new Map<string, { spec: SpecEntry; files: ProjectFiles }>();
     out.forEach((project, index) => {
@@ -250,7 +293,7 @@ export function createSpecs(deps: {
     const index = projects.findIndex((entry) => entry.project.id === projectId);
     const current = projects[index];
     if (!current || stopped) return;
-    const next = await readProject(current.project);
+    const next = await readProject(current.project, chosen(projectId), checkouts.get(projectId) ?? null);
     projects = projects.map((entry) => (entry.project.id === projectId ? next : entry));
     syncFolderWatchers();
     push();
@@ -305,7 +348,12 @@ export function createSpecs(deps: {
       try {
         const read = await catalog.read(paseo);
         error = read.error;
-        projects = await Promise.all(read.projects.map(readProject));
+        try {
+          checkouts = await listCheckouts(paseo);
+        } catch (caught) {
+          log.warn("specs", "Could not list worktrees; reading main checkouts", message(caught));
+        }
+        projects = await Promise.all(read.projects.map((project) => readProject(project, chosen(project.id), checkouts.get(project.id) ?? null)));
         ready = true;
       } catch (caught) {
         error = message(caught);
@@ -413,7 +461,37 @@ export function createSpecs(deps: {
     find(key) {
       if (built.size === 0 && projects.length > 0) snapshot();
       const found = built.get(key);
-      return found ? { spec: found.spec, projectPath: found.files.project.path, projectName: found.files.project.name } : null;
+      return found ? { spec: found.spec, projectPath: found.files.readPath, projectName: found.files.project.name } : null;
+    },
+    async setCheckout(paseo, projectId, checkout) {
+      const project = projects.find((entry) => entry.project.id === projectId);
+      if (!project) return { ok: false, message: "That project is not on this host." };
+      try {
+        checkouts = await listCheckouts(paseo);
+      } catch (caught) {
+        return { ok: false, message: `Could not list worktrees: ${message(caught)}` };
+      }
+      if (checkout !== null && !(checkouts.get(projectId)?.worktrees ?? []).some((entry) => entry.path === checkout)) {
+        return { ok: false, message: "That worktree is not one of this project's workspaces." };
+      }
+      const saved = (store.state.specCheckouts ??= {});
+      if (checkout === null) delete saved[projectId];
+      else saved[projectId] = checkout;
+      store.changed();
+      await rereadProject(projectId);
+      return { ok: true, message: checkout === null ? "Reading the main checkout." : "Reading the worktree." };
+    },
+    async compare(key, checkout) {
+      const empty = { diff: [], added: 0, removed: 0 };
+      const found = built.get(key);
+      if (!found) return { ok: false, message: "That spec is gone.", ...empty };
+      const files = found.files;
+      const dir = checkout === null ? files.project.path : (checkouts.get(files.project.id)?.worktrees ?? []).find((entry) => entry.path === checkout)?.path;
+      if (!dir) return { ok: false, message: "That worktree is not one of this project's workspaces.", ...empty };
+      const [shown, other] = await Promise.all([readSpecFile(files.readPath, found.spec.path), readSpecFile(dir, found.spec.path)]);
+      if (shown === null || other === null) return { ok: false, message: "The spec is not in both checkouts.", ...empty };
+      const diff = lineDiff(shown, other);
+      return { ok: true, message: "", diff: trimDiff(diff), added: diff.filter((line) => line.kind === "add").length, removed: diff.filter((line) => line.kind === "del").length };
     },
     stop() {
       stopped = true;

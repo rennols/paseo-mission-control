@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { byLastUsed, counts, firstSpec, modules, needsYou, search, working } from "../client/spec-nav-model";
+import { byLastUsed, counts, firstSpec, hereFirst, modules, needsYou, search, working } from "../client/spec-nav-model";
 import type { SpecEntry, SpecProject } from "../shared/specs";
 
 function spec(file: string, extra: Partial<SpecEntry> = {}): SpecEntry {
@@ -59,5 +59,17 @@ describe("spec navigator", () => {
     expect(search(projects, "1204 lab").map((item) => item.spec.num)).toEqual(["1204"]);
     expect(search(projects, "blueprint", 2)).toHaveLength(2);
     expect(search(projects, "  ")).toEqual([]);
+  });
+});
+
+describe("hereFirst", () => {
+  const list = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  it("lists the project you are in first and keeps the rest in order", () => {
+    expect(hereFirst(list, "c").map((p) => p.id)).toEqual(["c", "a", "b"]);
+  });
+  it("leaves the list alone when you are in none of them, or already in the first", () => {
+    expect(hereFirst(list, null)).toBe(list);
+    expect(hereFirst(list, "z")).toBe(list);
+    expect(hereFirst(list, "a")).toBe(list);
   });
 });

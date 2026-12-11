@@ -117,3 +117,10 @@ export function lastUsedAt(workspace: Recency): number {
 export function byLastUsed(a: Recency, b: Recency): number {
   return lastUsedAt(b) - lastUsedAt(a);
 }
+
+/** The project you are in first, the rest in their order. */
+export function hereFirst<T extends { id: string }>(projects: T[], here: string | null): T[] {
+  const index = here ? projects.findIndex((project) => project.id === here) : -1;
+  if (index <= 0) return projects;
+  return [projects[index] as T, ...projects.slice(0, index), ...projects.slice(index + 1)];
+}

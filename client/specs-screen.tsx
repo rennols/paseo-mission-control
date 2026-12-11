@@ -58,29 +58,41 @@ const hasWorkspaceState = typeof useWorkspaces === "function" && typeof useWorks
 
 /** The project of the workspace you used last on this host (Paseo's own client state), or null. */
 function useLastProject(hostId: string): string | null {
+  return useLastWorkspace(hostId)?.projectId ?? null;
+}
+
+/** The workspace you used last on this host (Paseo's own client state), or null. */
+export function useLastWorkspace(hostId: string): { id: string; projectId: string } | null {
   if (!hasWorkspaceState) return null;
   // Fixed for the app's life, so the hooks below run in the same order every render.
   // eslint-disable-next-line react-hooks/rules-of-hooks
   const refs = useWorkspaces({ hosts: [hostId], where: (workspace) => !workspace.background, orderBy: byLastUsed });
   // eslint-disable-next-line react-hooks/rules-of-hooks
   const latest = useWorkspace(refs[0] ?? "");
-  return latest?.projectId ?? null;
+  return latest ? { id: latest.id, projectId: latest.projectId } : null;
 }
 
 export function SpecsScreen(props: PluginScreenProps & { onShowBoard: () => void }) {
   const { theme, layout, host, navigation } = props;
+  // Opened on a spec (from the sidebar view): `params.spec` is its key.
+  const asked = typeof props.params?.spec === "string" && props.params.spec ? props.params.spec : null;
   const c = theme.colors;
   const compact = layout.compact;
   const [snapshot, setSnapshot] = useState<SpecsSnapshot | null>(null);
   const subscription = useSubscription(specsWatch, {}, setSnapshot);
   const [reviews, setReviews] = useState<Record<string, SpecReview>>({});
   useSubscription(specReviewsWatch, {}, (event) => setReviews(event.reviews));
-  const [selected, setSelectedState] = useState<string | null>(() => openSpec.get(host.id) ?? null);
+  const [selected, setSelectedState] = useState<string | null>(() => asked ?? openSpec.get(host.id) ?? null);
   const setSelected = (key: string | null) => {
     if (key) openSpec.set(host.id, key);
     else openSpec.delete(host.id);
     setSelectedState(key);
   };
+  useEffect(() => {
+    if (asked && asked !== selected) setSelected(asked);
+    // Only a new ask moves the selection; picking another spec here sticks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked]);
   const lastProject = useLastProject(host.id);
   const [mode, setMode] = useState<PageMode>("read");
   const [showMap, setShowMap] = useState(false);
