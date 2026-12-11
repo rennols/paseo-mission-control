@@ -564,10 +564,16 @@ export const SpecContractSchema = z.object({
       tag: z.enum(["new", "changed"]).nullable().default(null),
     }),
   ),
-  /** The date in approved_by, when there is one. */
+  /** The contract's own `approved:` date, else the date in the spec's approved_by. */
   approvedOn: z.string().nullable(),
   /** Commits that touched the contract after the approval day (newest first, at most 10). */
   commits: z.array(z.object({ sha: z.string(), date: z.string(), subject: z.string() })),
+  /** How many commits touched it after the approval day. */
+  edits: z.number().int().default(0),
+  /** What it promises that changed since approval: "POST /x added", "table `y` removed", … */
+  changes: z.array(z.string()).default([]),
+  /** The approved version was found and compared; false falls back to "any edit counts". */
+  compared: z.boolean().default(false),
   /** The contract has changes not committed yet. */
   uncommitted: z.boolean(),
   error: z.string().nullable(),
